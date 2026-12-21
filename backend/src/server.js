@@ -110,6 +110,7 @@ const alertRoutes = require("./routes/alertRoutes");
 const agentLogsRoutes = require("./routes/agentLogsRoutes");
 const apiKeysRoutes = require("./routes/apiKeysRoutes");
 const auditRoutes = require("./routes/auditRoutes");
+const mcpRoutes = require("./routes/mcpRoutes");
 const { initSettings } = require("./services/settingsService");
 const { queueManager } = require("./services/automation");
 const {
@@ -454,6 +455,7 @@ app.use(`/api/${apiVersion}/alerts`, alertRoutes);
 app.use(`/api/${apiVersion}/agent-logs`, agentLogsRoutes);
 app.use(`/api/${apiVersion}/api-keys`, authenticateToken, apiKeysRoutes);
 app.use(`/api/${apiVersion}/audit`, auditRoutes);
+app.use(`/api/${apiVersion}/mcp`, mcpRoutes);
 
 // Bull Board - will be populated after queue manager initializes
 let bullBoardRouter = null;

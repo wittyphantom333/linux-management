@@ -2,11 +2,44 @@
 
 Connects to your PatchMon instance via API key authentication (`pmk_...` keys).
 
-## Setup
+## Remote setup (recommended — nothing to run locally)
 
-1. Go to **https://updates.zedhosting.gg/settings/profile** → "API Keys" tab
-2. Create a new API key (or use an existing one)
-3. Paste it into the Vivus MCP config (`.vivus/mcp-config.json`) or export it:
+The backend serves the MCP tools over **Streamable HTTP** at:
+
+```
+<PATCHMON_URL>/api/v1/mcp
+```
+
+Authenticate with an API key in the `Authorization` header.
+
+1. In PatchMon go to **Settings → API Keys** (or the MCP tab) and create a key.
+2. Register the server with your MCP client:
+
+```bash
+vivus mcp add --transport http patchmon https://updates.zedhosting.gg/api/v1/mcp \
+  --header "Authorization: Bearer pmk_xxxx"
+```
+
+Or add it to any MCP client's JSON config:
+
+```json
+{
+  "mcpServers": {
+    "patchmon": {
+      "type": "http",
+      "url": "https://updates.zedhosting.gg/api/v1/mcp",
+      "headers": { "Authorization": "Bearer pmk_xxxx" }
+    }
+  }
+}
+```
+
+The endpoint is stateless (POST only). Each request runs with the key owner's
+role/permissions, and tool calls are recorded in the audit log.
+
+## Local stdio setup (optional)
+
+If your client only supports stdio, you can still run the server yourself:
 
 ```bash
 export PATCHMON_URL=http://172.16.21.31:3380
@@ -14,10 +47,7 @@ export PATCHMON_API_KEY=pmk_xxxx
 node backend/src/mcp/server.js
 ```
 
-## Vivus
-
-The ready-to-use config lives at `.vivus/mcp-config.json` (repo root) — copy its
-`command`/`args`/`env` into your MCP client config and fill in `PATCHMON_API_KEY`.
+Tool definitions live in `tools.js` and are shared by both transports.
 
 ## Available Tools
 
@@ -35,7 +65,16 @@ The ready-to-use config lives at `.vivus/mcp-config.json` (repo root) — copy i
 
 ## Environment Variables
 
+Backend (remote endpoint):
+
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PATCHMON_URL` | https://updates.zedhosting.gg | Base URL of your PatchMon server |
+| `MCP_INTERNAL_API_URL` | `http://127.0.0.1:$PORT` | REST API base the tools call (loopback) |
+| `MCP_PUBLIC_URL` | derived from request | Public URL shown by `patchmon_configure` |
+
+Local stdio server:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PATCHMON_URL` | `http://localhost:3000` | Base URL of your PatchMon server |
 | `PATCHMON_API_KEY` | (required) | `pmk_...` key from the API Keys tab |

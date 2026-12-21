@@ -57,8 +57,7 @@ const McpInfoTab = () => {
 	const [newKey, setNewKey] = useState(null);
 	const [createError, setCreateError] = useState(null);
 
-	const serverUrl = window.location.origin;
-	const serverPath = "/opt/updates.zedhosting.gg/backend/src/mcp/server.js";
+	const mcpUrl = `${window.location.origin}/api/v1/mcp`;
 
 	const { data: keys = [], isLoading } = useQuery({
 		queryKey: ["api-keys"],
@@ -82,7 +81,21 @@ const McpInfoTab = () => {
 	});
 
 	const buildCommand = (key) =>
-		`vivus mcp add patchmon -e PATCHMON_URL=${serverUrl} -e PATCHMON_API_KEY=${key} -- node ${serverPath}`;
+		`vivus mcp add --transport http patchmon ${mcpUrl} --header "Authorization: Bearer ${key}"`;
+
+	const jsonConfig = JSON.stringify(
+		{
+			mcpServers: {
+				patchmon: {
+					type: "http",
+					url: mcpUrl,
+					headers: { Authorization: "Bearer pmk_<YOUR_KEY>" },
+				},
+			},
+		},
+		null,
+		2,
+	);
 
 	const copy = async (text, id) => {
 		try {
@@ -240,16 +253,32 @@ const McpInfoTab = () => {
 					</button>
 				</div>
 				<p className="text-xs text-secondary-500 dark:text-secondary-400 mt-3">
-					Requires{" "}
+					Nothing to install locally — the client connects to{" "}
 					<code className="px-1 bg-secondary-100 dark:bg-secondary-700 rounded">
-						node
+						{mcpUrl}
 					</code>{" "}
-					on PATH and the PatchMon repo at{" "}
-					<code className="px-1 bg-secondary-100 dark:bg-secondary-700 rounded">
-						{serverPath}
-					</code>
-					(adjust the path if you installed elsewhere).
+					over HTTP (Streamable HTTP transport) using your API key.
 				</p>
+				<p className="text-sm text-secondary-700 dark:text-secondary-300 mt-4 mb-2">
+					Other MCP clients — add this to their config:
+				</p>
+				<div className="flex items-start gap-2">
+					<pre className="flex-1 bg-secondary-900 dark:bg-secondary-950 text-secondary-100 rounded px-3 py-2 text-xs font-mono overflow-x-auto">
+						{jsonConfig}
+					</pre>
+					<button
+						type="button"
+						onClick={() => copy(jsonConfig, "json")}
+						className="flex-shrink-0 p-2 text-secondary-300 hover:text-white bg-secondary-800 rounded"
+						title="Copy JSON config"
+					>
+						{copied === "json" ? (
+							<CheckCircle className="h-4 w-4" />
+						) : (
+							<Copy className="h-4 w-4" />
+						)}
+					</button>
+				</div>
 			</div>
 
 			{/* Step 3 — usage */}

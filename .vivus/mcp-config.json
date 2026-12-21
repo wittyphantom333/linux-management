@@ -1,10 +1,9 @@
 {
 	"name": "patchmon-mcp",
 	"description": "PatchMon server API — diagnose Windows agent auto-update issues, list hosts, check versions, verify binary availability.",
-	"command": "node",
-	"args": ["/Users/witt/Projects/PatchMon/backend/src/mcp/server.js"],
-	"env": {
-		"PATCHMON_URL": "http://172.16.21.31:3380",
-		"PATCHMON_API_KEY": "pmk_170f50ba2508867f5b49cf988cec509f559b8e4c0e86954b"
+	"type": "http",
+	"url": "http://172.16.21.31:3380/api/v1/mcp",
+	"headers": {
+		"Authorization": "Bearer pmk_<YOUR_KEY>"
 	}
 }
