@@ -514,14 +514,6 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				} else {
 					logger.WithField("mode", string(mode)).Info("Compliance mode updated in config.yml (from legacy on-demand-only)")
 				}
-			case "ssh_proxy":
-				logger.WithField("session_id", m.sshProxySessionID).Info("Handling SSH proxy connection request")
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					go handleSSHProxy(m, wsConn)
-				}
 			case "install_ssh_key":
 				logger.WithField("username", m.installSSHUsername).Info("Installing SSH public key...")
 				go func(publicKey, username string) {
@@ -531,43 +523,33 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 						logger.WithField("username", username).Info("SSH public key installed successfully")
 					}
 				}(m.installSSHPublicKey, m.installSSHUsername)
-			case "ssh_proxy_input":
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					handleSSHProxyInput(m, wsConn)
-				}
-			case "ssh_proxy_resize":
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					handleSSHProxyResize(m, wsConn)
-				}
-			case "ssh_proxy_disconnect":
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					handleSSHProxyDisconnect(m, wsConn)
-				}
-			case "shell_open":
-				logger.WithField("session_id", m.sshProxySessionID).Info("Handling local shell open request")
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					go handleShellOpen(m, wsConn)
-				}
-			case "shell_input":
-				handleShellInput(m)
-			case "shell_resize":
-				handleShellResize(m)
-			case "shell_close":
-				handleShellClose(m)
 			}
 		}
+	}
+}
+
+// handleTerminalMsg handles agent-shell and SSH-proxy messages in order on
+// the terminal dispatcher goroutine. Session opens run in their own goroutine.
+func handleTerminalMsg(m wsMsg, conn *websocket.Conn) {
+	switch m.kind {
+	case "ssh_proxy":
+		logger.WithField("session_id", m.sshProxySessionID).Info("Handling SSH proxy connection request")
+		go handleSSHProxy(m, conn)
+	case "ssh_proxy_input":
+		handleSSHProxyInput(m, conn)
+	case "ssh_proxy_resize":
+		handleSSHProxyResize(m, conn)
+	case "ssh_proxy_disconnect":
+		handleSSHProxyDisconnect(m, conn)
+	case "shell_open":
+		logger.WithField("session_id", m.sshProxySessionID).Info("Handling local shell open request")
+		go handleShellOpen(m, conn)
+	case "shell_input":
+		handleShellInput(m)
+	case "shell_resize":
+		handleShellResize(m)
+	case "shell_close":
+		handleShellClose(m)
 	}
 }
 
@@ -1411,7 +1393,9 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 				return
 			case <-t.C:
 				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
-					return // Connection closed, exit goroutine
+					// Unblock the read loop so connectOnce returns and reconnects
+					_ = conn.Close()
+					return
 				}
 			}
 		}
@@ -1473,12 +1457,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 						continue
 					}
 
-					// OPTIMIZATION: Set write deadline to prevent blocking forever
-					if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-						logger.WithError(err).Debug("Failed to set write deadline")
-					}
-
-					if err := conn.WriteMessage(websocket.TextMessage, eventJSON); err != nil {
+					if err := wsWrite(conn, eventJSON); err != nil {
 						logger.WithError(err).Debug("Failed to send Docker event via WebSocket")
 						return
 					}
@@ -1518,12 +1497,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 					continue
 				}
 
-				// OPTIMIZATION: Set write deadline to prevent blocking forever
-				if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-					logger.WithError(err).Debug("Failed to set write deadline")
-				}
-
-				if err := conn.WriteMessage(websocket.TextMessage, progressJSON); err != nil {
+				if err := wsWrite(conn, progressJSON); err != nil {
 					logger.WithError(err).Debug("Failed to send compliance progress via WebSocket")
 					return
 				}
@@ -1531,6 +1505,22 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 					"phase":   progress.Phase,
 					"message": progress.Message,
 				}).Debug("Sent compliance progress update via WebSocket")
+			}
+		}
+	}()
+
+	// Terminal traffic (agent shell + SSH proxy) gets its own dispatcher so
+	// keystrokes are never queued behind a long report in the main loop, and
+	// a burst of input can't fill the main channel and stall this reader
+	// (which would also stop pong processing and trip the read deadline).
+	term := make(chan wsMsg, 512)
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case m := <-term:
+				handleTerminalMsg(m, conn)
 			}
 		}
 	}()
@@ -1777,7 +1767,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 				"port":       payload.Port,
 				"username":   payload.Username,
 			}).Info("ssh_proxy received")
-			out <- wsMsg{
+			term <- wsMsg{
 				kind:               "ssh_proxy",
 				sshProxySessionID:  payload.SessionID,
 				sshProxyHost:       payload.Host,
@@ -1795,7 +1785,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 				logger.Warn("ssh_proxy_input missing session_id")
 				continue
 			}
-			out <- wsMsg{
+			term <- wsMsg{
 				kind:              "ssh_proxy_input",
 				sshProxySessionID: payload.SessionID,
 				sshProxyData:      payload.Data,
@@ -1805,7 +1795,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 				logger.Warn("ssh_proxy_resize missing session_id")
 				continue
 			}
-			out <- wsMsg{
+			term <- wsMsg{
 				kind:              "ssh_proxy_resize",
 				sshProxySessionID: payload.SessionID,
 				sshProxyCols:      payload.Cols,
@@ -1816,7 +1806,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 				logger.Warn("ssh_proxy_disconnect missing session_id")
 				continue
 			}
-			out <- wsMsg{
+			term <- wsMsg{
 				kind:              "ssh_proxy_disconnect",
 				sshProxySessionID: payload.SessionID,
 			}
@@ -1826,7 +1816,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 				continue
 			}
 			logger.WithField("session_id", payload.SessionID).Info("shell_open received")
-			out <- wsMsg{
+			term <- wsMsg{
 				kind:              "shell_open",
 				sshProxySessionID: payload.SessionID,
 				sshProxyTerminal:  payload.Terminal,
@@ -1838,7 +1828,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 				logger.Warn("shell_input missing session_id")
 				continue
 			}
-			out <- wsMsg{
+			term <- wsMsg{
 				kind:              "shell_input",
 				sshProxySessionID: payload.SessionID,
 				sshProxyData:      payload.Data,
@@ -1848,7 +1838,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 				logger.Warn("shell_resize missing session_id")
 				continue
 			}
-			out <- wsMsg{
+			term <- wsMsg{
 				kind:              "shell_resize",
 				sshProxySessionID: payload.SessionID,
 				sshProxyCols:      payload.Cols,
@@ -1859,7 +1849,7 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 				logger.Warn("shell_close missing session_id")
 				continue
 			}
-			out <- wsMsg{
+			term <- wsMsg{
 				kind:              "shell_close",
 				sshProxySessionID: payload.SessionID,
 			}
@@ -2718,7 +2708,7 @@ func sendSSHProxyMessage(conn *websocket.Conn, msgType string, sessionID string,
 		logger.WithError(err).Error("Failed to marshal SSH proxy message")
 		return
 	}
-	if err := conn.WriteMessage(websocket.TextMessage, msgJSON); err != nil {
+	if err := wsWrite(conn, msgJSON); err != nil {
 		logger.WithError(err).Error("Failed to send SSH proxy message")
 	}
 }

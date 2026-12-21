@@ -59,22 +59,27 @@ func sendShellMessage(conn *websocket.Conn, msgType string, sessionID string, da
 		logger.WithError(err).Error("Failed to marshal shell message")
 		return
 	}
-	if err := conn.WriteMessage(websocket.TextMessage, msgJSON); err != nil {
+	if err := wsWrite(conn, msgJSON); err != nil {
 		logger.WithError(err).Warn("Failed to send shell message")
 	}
 }
 
 // closeAllShellSessions kills every open local shell; called when the
 // agent's WebSocket to the server drops so no orphaned PTYs survive.
+// Closing runs outside the lock and off this goroutine: it's called from
+// connectOnce's cleanup, and any stall here would block the reconnect.
 func closeAllShellSessions() {
 	shellSessionsMu.Lock()
-	for id, s := range shellSessions {
-		if err := s.pty.Close(); err != nil {
-			logger.WithError(err).WithField("session_id", id).Warn("Failed to close shell on WS disconnect")
-		}
-		delete(shellSessions, id)
-	}
+	sessions := shellSessions
+	shellSessions = make(map[string]*localShellSession)
 	shellSessionsMu.Unlock()
+	for id, s := range sessions {
+		go func(id string, s *localShellSession) {
+			if err := s.pty.Close(); err != nil {
+				logger.WithError(err).WithField("session_id", id).Warn("Failed to close shell on WS disconnect")
+			}
+		}(id, s)
+	}
 }
 
 // handleShellOpen spawns the local PTY shell and streams it over the WS.
@@ -158,7 +163,10 @@ func handleShellClose(m wsMsg) {
 	if !ok {
 		return
 	}
-	if err := session.pty.Close(); err != nil {
-		logger.WithError(err).WithField("session_id", m.sshProxySessionID).Warn("Failed to close shell")
-	}
+	// Off the dispatcher goroutine: ConPTY's Close can stall on Windows.
+	go func(id string) {
+		if err := session.pty.Close(); err != nil {
+			logger.WithError(err).WithField("session_id", id).Warn("Failed to close shell")
+		}
+	}(m.sshProxySessionID)
 }

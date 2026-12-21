@@ -5,12 +5,15 @@ package commands
 import (
 	"fmt"
 	"os/exec"
+	"sync"
 
 	"github.com/UserExistsError/conpty"
 )
 
 type winShellPty struct {
-	cpty *conpty.ConPty
+	cpty      *conpty.ConPty
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (w *winShellPty) Read(p []byte) (int, error)  { return w.cpty.Read(p) }
@@ -22,7 +25,8 @@ func (w *winShellPty) Resize(cols, rows int) error {
 
 func (w *winShellPty) Close() error {
 	// ClosePseudoConsole terminates the attached process.
-	return w.cpty.Close()
+	w.closeOnce.Do(func() { w.closeErr = w.cpty.Close() })
+	return w.closeErr
 }
 
 func spawnShell(cols, rows int, _ string) (shellPty, error) {

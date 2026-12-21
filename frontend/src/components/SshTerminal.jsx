@@ -753,6 +753,10 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 		const port = window.location.port ? `:${window.location.port}` : "";
 		const wsUrl = `${protocol}//${hostname}${port}/api/v1/ssh-terminal/${host.id}?ticket=${encodeURIComponent(sshTicket)}`;
 
+		// Tracked per socket: the isConnected state captured by these handlers
+		// is stale (always false at connect time), which disabled reconnects.
+		let sessionEstablished = false;
+
 		try {
 			const ws = new WebSocket(wsUrl);
 
@@ -833,6 +837,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 								);
 								terminalInstanceRef.current.writeln("");
 							}
+							sessionEstablished = true;
 							setIsConnecting(false);
 							setIsConnected(true);
 							setError(null);
@@ -916,7 +921,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 					event.code,
 					event.reason,
 				);
-				const wasConnected = isConnected;
+				const wasConnected = sessionEstablished;
 				setIsConnected(false);
 				setIsConnecting(false);
 				wsRef.current = null;

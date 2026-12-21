@@ -48,14 +48,40 @@ function clearPendingConnect(sessionId) {
 }
 
 /**
+ * End an agent-backed session: cancel any pending connect timer, tell the
+ * agent to close the shell / proxy (otherwise it keeps running orphaned on the
+ * host), and forget the session.
+ */
+function teardownAgentSession(sessionId) {
+	if (!sessionId) return;
+	clearPendingConnect(sessionId);
+	const session = sshProxySessions.get(sessionId);
+	if (!session) return;
+	sshProxySessions.delete(sessionId);
+	const agentWs = agentWsModule?.getConnectionByApiId(session.apiId);
+	if (agentWs && agentWs.readyState === WebSocket.OPEN) {
+		try {
+			agentWs.send(
+				JSON.stringify({
+					type:
+						session.mode === "shell" ? "shell_close" : "ssh_proxy_disconnect",
+					session_id: sessionId,
+				}),
+			);
+		} catch (err) {
+			logger.error(`[ssh-terminal] Error sending disconnect to agent:`, err);
+		}
+	}
+}
+
+/**
  * Send a connect request (ssh_proxy / shell_open) to the agent with a
  * timeout: if the agent never acknowledges, send a clear error to the
  * frontend instead of leaving the terminal stuck on "Connecting...".
  */
 function sendAgentConnectRequest(agentWs, sessionId, ws, request) {
 	const timer = setTimeout(() => {
-		clearPendingConnect(sessionId);
-		sshProxySessions.delete(sessionId);
+		teardownAgentSession(sessionId);
 		logger.error(
 			`[ssh-terminal] Agent did not acknowledge session ${sessionId} within ${AGENT_CONNECT_TIMEOUT_MS / 1000}s`,
 		);
@@ -568,6 +594,9 @@ async function handleSshTerminalUpgrade(request, socket, head, pathname) {
 								}
 
 								if (!agentWsModule.isConnected(host.api_id)) {
+									logger.warn(
+										`[ssh-terminal] Agent shell requested for ${host.friendly_name} but agent ${host.api_id} is not connected`,
+									);
 									ws.send(
 										JSON.stringify({
 											type: "error",
@@ -809,25 +838,8 @@ async function handleSshTerminalUpgrade(request, socket, head, pathname) {
 						} else if (data.type === "disconnect") {
 							// Disconnect SSH session
 							if (proxySessionId) {
-								// Proxy mode: forward disconnect to agent
-								const session = sshProxySessions.get(proxySessionId);
-								if (session) {
-									const agentWs = agentWsModule.getConnectionByApiId(
-										session.apiId,
-									);
-									if (agentWs && agentWs.readyState === WebSocket.OPEN) {
-										agentWs.send(
-											JSON.stringify({
-												type:
-													session.mode === "shell"
-														? "shell_close"
-														: "ssh_proxy_disconnect",
-												session_id: proxySessionId,
-											}),
-										);
-									}
-									sshProxySessions.delete(proxySessionId);
-								}
+								// Proxy / agent shell mode: tell the agent to close it
+								teardownAgentSession(proxySessionId);
 								proxySessionId = null;
 							} else if (sshClient) {
 								// Direct mode
@@ -860,33 +872,9 @@ async function handleSshTerminalUpgrade(request, socket, head, pathname) {
 					logger.info(
 						`[ssh-terminal] WebSocket closed for ${host.friendly_name}`,
 					);
-					// Clean up proxy session if exists
+					// Clean up proxy / agent shell session if exists
 					if (proxySessionId) {
-						const session = sshProxySessions.get(proxySessionId);
-						if (session) {
-							const agentWs = agentWsModule?.getConnectionByApiId(
-								session.apiId,
-							);
-							if (agentWs && agentWs.readyState === WebSocket.OPEN) {
-								try {
-									agentWs.send(
-										JSON.stringify({
-											type:
-												session.mode === "shell"
-													? "shell_close"
-													: "ssh_proxy_disconnect",
-											session_id: proxySessionId,
-										}),
-									);
-								} catch (err) {
-									logger.error(
-										`[ssh-terminal] Error sending disconnect to agent:`,
-										err,
-									);
-								}
-							}
-							sshProxySessions.delete(proxySessionId);
-						}
+						teardownAgentSession(proxySessionId);
 						proxySessionId = null;
 					}
 					// Clean up direct SSH connection if exists
@@ -906,12 +894,9 @@ async function handleSshTerminalUpgrade(request, socket, head, pathname) {
 						`[ssh-terminal] WebSocket error for ${host.friendly_name}:`,
 						err,
 					);
-					// Clean up proxy session if exists
+					// Clean up proxy / agent shell session if exists
 					if (proxySessionId) {
-						const session = sshProxySessions.get(proxySessionId);
-						if (session) {
-							sshProxySessions.delete(proxySessionId);
-						}
+						teardownAgentSession(proxySessionId);
 						proxySessionId = null;
 					}
 					// Clean up direct SSH connection if exists
