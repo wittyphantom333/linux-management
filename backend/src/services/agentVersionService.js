@@ -430,7 +430,7 @@ class AgentVersionService {
 
 					// Try multiple version patterns
 					const versionPatterns = [
-						/Monux Agent v([0-9]+\.[0-9]+\.[0-9]+)/i,
+						/Monux Agent v([0-9]+\.[0-9]+\.[0-9]+)(?![0-9])/i,
 						/patchmon-agent v([0-9]+\.[0-9]+\.[0-9]+)/i,
 						/version ([0-9]+\.[0-9]+\.[0-9]+)/i,
 						/v([0-9]+\.[0-9]+\.[0-9]+)/i,

@@ -94,7 +94,7 @@ jobs:
           if [ "${{ matrix.goos }}" = "windows" ]; then EXT=".exe"; fi
           OUTPUT_NAME="patchmon-agent-${{ matrix.goos }}-${{ matrix.goarch }}${EXT}"
           go build -buildvcs=false \
-            -ldflags="-s -w -X patchmon-agent/internal/pkgversion.Version=${{ needs.check-and-release.outputs.version }} -X 'patchmon-agent/internal/pkgversion.VersionBanner=Monux Agent v${{ needs.check-and-release.outputs.version }}'" \
+            -ldflags="-s -w -X patchmon-agent/internal/pkgversion.Version=${{ needs.check-and-release.outputs.version }} -X 'patchmon-agent/internal/pkgversion.VersionBanner=Monux Agent v${{ needs.check-and-release.outputs.version }} for package monitoring'" \
             -o "${OUTPUT_NAME}" ./cmd/patchmon-agent
 
       - name: Verify binary

@@ -673,6 +673,9 @@ func cleanupOldBackups(executablePath string) {
 // checkRecentUpdate checks if we updated recently to prevent update loops
 func checkRecentUpdate() error {
 	updateMarkerPath := "/etc/patchmon/.last_update_timestamp"
+	if runtime.GOOS == "windows" {
+		updateMarkerPath = `C:\ProgramData\PatchMon\.last_update_timestamp`
+	}
 
 	// Check if marker file exists
 	info, err := os.Stat(updateMarkerPath)

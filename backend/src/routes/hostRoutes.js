@@ -1,3 +1,4 @@
+const { parseAgentBannerVersion } = require("../utils/agentBinaryVersion");
 const express = require("express");
 const {
 	getPrismaClient,
@@ -345,10 +346,7 @@ router.get("/agent/version", validateApiCredentials, async (req, res) => {
 					const { stdout } = await execFileAsync(binaryPath, ["--help"], {
 						timeout: 10000,
 					});
-					const versionMatch = stdout.match(
-						/Monux Agent v([0-9]+\.[0-9]+\.[0-9]+)/i,
-					);
-					if (versionMatch) serverVersion = versionMatch[1];
+					serverVersion = parseAgentBannerVersion(stdout);
 				} catch (execError) {
 					logger.warn(
 						`Failed to execute binary ${binaryName} to get version: ${execError.message}`,
@@ -364,11 +362,13 @@ router.get("/agent/version", validateApiCredentials, async (req, res) => {
 				// the ASCII banner still matches.
 				try {
 					const binaryContent = fs.readFileSync(binaryPath);
-					const versionMatch = binaryContent
-						.toString("latin1")
-						.match(/Monux Agent v([0-9]+\.[0-9]+\.[0-9]+)/i);
-					if (versionMatch) {
-						serverVersion = versionMatch[1];
+					const knownVersion =
+						require("../services/agentVersionService").currentVersion;
+					serverVersion = parseAgentBannerVersion(
+						binaryContent.toString("latin1"),
+						knownVersion,
+					);
+					if (serverVersion) {
 						logger.info(
 							`✅ Extracted version ${serverVersion} from binary by scanning for the version banner`,
 						);
@@ -3041,10 +3041,7 @@ router.get(
 				const { stdout } = await execFileAsync(binaryPath, ["--help"], {
 					timeout: 5000,
 				});
-				const versionMatch = stdout.match(
-					/Monux Agent v([0-9]+\.[0-9]+\.[0-9]+)/i,
-				);
-				if (versionMatch) version = versionMatch[1];
+				version = parseAgentBannerVersion(stdout) || "unknown";
 			} catch (_) {
 				// ignore
 			}
