@@ -68,7 +68,7 @@ router.get("/", authenticateToken, async (req, res) => {
 					ORDER BY created_at DESC
 				`,
 				prisma.$queryRaw`
-					SELECT id, username, email, masked_key, last_used_at, created_at, is_active
+					SELECT id, username, email, name, masked_key, last_used_at, created_at, is_active
 					FROM admin_api_keys
 					ORDER BY created_at DESC
 				`,
@@ -89,6 +89,7 @@ router.get("/", authenticateToken, async (req, res) => {
 					...adminKeys.map((k) => ({
 						id: k.id,
 						type: "admin",
+						name: k.name,
 						username: k.username,
 						email: k.email,
 						maskedKey: String(k.masked_key),
@@ -143,8 +144,8 @@ router.post("/create", authenticateToken, async (req, res) => {
 			`;
 		} else {
 			await prisma.$executeRaw`
-				INSERT INTO admin_api_keys (username, email, key_hash, masked_key)
-				VALUES (${req.user.username}, ${req.user.email || ""}, ${keyHash}, ${maskedKey})
+				INSERT INTO admin_api_keys (username, email, name, key_hash, masked_key)
+				VALUES (${req.user.username}, ${req.user.email || ""}, ${name}, ${keyHash}, ${maskedKey})
 			`;
 		}
 
@@ -293,7 +294,7 @@ router.get("/validate", async (req, res) => {
 
 		// Search admin keys
 		const adminKeys = await prisma.$queryRaw`
-			SELECT id, username, email, masked_key, key_hash, last_used_at
+			SELECT id, username, email, name, masked_key, key_hash, last_used_at
 			FROM admin_api_keys
 			WHERE is_active = true
 		`;
@@ -310,6 +311,7 @@ router.get("/validate", async (req, res) => {
 					type: "admin",
 					username: key.username,
 					email: key.email,
+					keyName: key.name,
 					maskedKey: String(key.masked_key),
 					lastUsedAt: key.last_used_at?.toISOString() || null,
 				});
@@ -334,7 +336,11 @@ router.post("/create-admin", authenticateToken, async (req, res) => {
 		}
 
 		const prisma = getPrismaClient();
-		const { username } = req.body;
+		const { username, name } = req.body;
+		const label = typeof name === "string" && name.trim() ? name.trim() : null;
+		if (label && label.length > 100) {
+			return res.status(400).json({ error: "Name must be at most 100 chars" });
+		}
 
 		if (!username || typeof username !== "string") {
 			return res.status(400).json({ error: "A valid username is required" });
@@ -355,8 +361,8 @@ router.post("/create-admin", authenticateToken, async (req, res) => {
 		const maskedKey = maskApiKey(apiKey);
 
 		await prisma.$executeRaw`
-			INSERT INTO admin_api_keys (username, email, key_hash, masked_key)
-			VALUES (${username}, ${user.email}, ${keyHash}, ${maskedKey})
+			INSERT INTO admin_api_keys (username, email, name, key_hash, masked_key)
+			VALUES (${username}, ${user.email}, ${label}, ${keyHash}, ${maskedKey})
 		`;
 
 		logger.info(`Admin API key created for user ${username}`);
@@ -366,6 +372,7 @@ router.post("/create-admin", authenticateToken, async (req, res) => {
 			apiKey,
 			maskedKey,
 			username,
+			name: label,
 			message: "Admin API key created. Copy it now — it won't be shown again.",
 		});
 	} catch (error) {

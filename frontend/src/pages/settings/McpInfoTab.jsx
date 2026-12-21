@@ -64,13 +64,13 @@ const McpInfoTab = () => {
 		queryFn: () => apiKeysAPI.list().then((r) => r.data.keys || []),
 	});
 
-	const activeKeys = (keys || []).filter((k) => k.is_active !== false);
+	const activeKeys = (keys || []).filter((k) => k.isActive !== false);
 
 	const createMutation = useMutation({
 		mutationFn: () => apiKeysAPI.create("MCP").then((r) => r.data),
 		onSuccess: (data) => {
 			queryClient.invalidateQueries(["api-keys"]);
-			setNewKey(data.key || data.api_key || "");
+			setNewKey(data.apiKey || null);
 			setCreateError(null);
 		},
 		onError: (err) => {
@@ -199,7 +199,11 @@ const McpInfoTab = () => {
 								{activeKeys.length > 0 && !isLoading && (
 									<span className="text-secondary-500 dark:text-secondary-400">
 										{" "}
-										({activeKeys.map((k) => k.name || "unnamed").join(", ")})
+										(
+										{activeKeys
+											.map((k) => k.name || k.username || "unnamed")
+											.join(", ")}
+										)
 									</span>
 								)}
 								. Keys are shown only once at creation.
