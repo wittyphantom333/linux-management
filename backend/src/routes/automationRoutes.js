@@ -416,6 +416,26 @@ router.post(
 	},
 );
 
+// Trigger manual log cleanup
+router.post("/trigger/log-cleanup", authenticateToken, async (_req, res) => {
+	try {
+		const job = await queueManager.triggerLogCleanup();
+		res.json({
+			success: true,
+			data: {
+				jobId: job.id,
+				message: "Log cleanup triggered successfully",
+			},
+		});
+	} catch (error) {
+		logger.error("Error triggering log cleanup:", error);
+		res.status(500).json({
+			success: false,
+			error: "Failed to trigger log cleanup",
+		});
+	}
+});
+
 // Get queue health status
 router.get("/health", authenticateToken, async (_req, res) => {
 	try {
@@ -480,6 +500,7 @@ router.get("/overview", authenticateToken, async (_req, res) => {
 			queueManager.getRecentJobs(QUEUE_NAMES.ALERT_CLEANUP, 1),
 			queueManager.getRecentJobs(QUEUE_NAMES.HOST_STATUS_MONITOR, 1),
 			queueManager.getRecentJobs(QUEUE_NAMES.COMPLIANCE_SCAN_CLEANUP, 1),
+			queueManager.getRecentJobs(QUEUE_NAMES.LOG_CLEANUP, 1),
 		]);
 
 		// Calculate overview metrics
@@ -493,7 +514,8 @@ router.get("/overview", authenticateToken, async (_req, res) => {
 				stats[QUEUE_NAMES.SYSTEM_STATISTICS].delayed +
 				stats[QUEUE_NAMES.ALERT_CLEANUP].delayed +
 				stats[QUEUE_NAMES.HOST_STATUS_MONITOR].delayed +
-				stats[QUEUE_NAMES.COMPLIANCE_SCAN_CLEANUP].delayed,
+				stats[QUEUE_NAMES.COMPLIANCE_SCAN_CLEANUP].delayed +
+				stats[QUEUE_NAMES.LOG_CLEANUP].delayed,
 
 			runningTasks:
 				stats[QUEUE_NAMES.VERSION_UPDATE_CHECK].active +
@@ -504,7 +526,8 @@ router.get("/overview", authenticateToken, async (_req, res) => {
 				stats[QUEUE_NAMES.SYSTEM_STATISTICS].active +
 				stats[QUEUE_NAMES.ALERT_CLEANUP].active +
 				stats[QUEUE_NAMES.HOST_STATUS_MONITOR].active +
-				stats[QUEUE_NAMES.COMPLIANCE_SCAN_CLEANUP].active,
+				stats[QUEUE_NAMES.COMPLIANCE_SCAN_CLEANUP].active +
+				stats[QUEUE_NAMES.LOG_CLEANUP].active,
 
 			failedTasks:
 				stats[QUEUE_NAMES.VERSION_UPDATE_CHECK].failed +
@@ -515,7 +538,8 @@ router.get("/overview", authenticateToken, async (_req, res) => {
 				stats[QUEUE_NAMES.SYSTEM_STATISTICS].failed +
 				stats[QUEUE_NAMES.ALERT_CLEANUP].failed +
 				stats[QUEUE_NAMES.HOST_STATUS_MONITOR].failed +
-				stats[QUEUE_NAMES.COMPLIANCE_SCAN_CLEANUP].failed,
+				stats[QUEUE_NAMES.COMPLIANCE_SCAN_CLEANUP].failed +
+				stats[QUEUE_NAMES.LOG_CLEANUP].failed,
 
 			totalAutomations: Object.values(stats).reduce((sum, queueStats) => {
 				return (
@@ -697,6 +721,23 @@ router.get("/overview", authenticateToken, async (_req, res) => {
 							? "Success"
 							: "Never run",
 					stats: stats[QUEUE_NAMES.COMPLIANCE_SCAN_CLEANUP],
+				},
+				{
+					name: "Log Cleanup",
+					queue: QUEUE_NAMES.LOG_CLEANUP,
+					description:
+						"Rotates server log files over 100 MB, keeping the most recent 20 MB",
+					schedule: "Daily at 4 AM",
+					lastRun: recentJobs[10][0]?.finishedOn
+						? new Date(recentJobs[10][0].finishedOn).toLocaleString()
+						: "Never",
+					lastRunTimestamp: recentJobs[10][0]?.finishedOn || 0,
+					status: recentJobs[10][0]?.failedReason
+						? "Failed"
+						: recentJobs[10][0]
+							? "Success"
+							: "Never run",
+					stats: stats[QUEUE_NAMES.LOG_CLEANUP],
 				},
 			].sort((a, b) => {
 				// Sort by last run timestamp (most recent first)

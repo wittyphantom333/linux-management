@@ -348,6 +348,8 @@ const Automation = () => {
 				endpoint = "/compliance/scans/cleanup";
 			} else if (jobType === "compliance-data-retention") {
 				endpoint = "/automation/trigger/compliance-data-retention";
+			} else if (jobType === "log-cleanup") {
+				endpoint = "/automation/trigger/log-cleanup";
 			}
 
 			const _response = await api.post(endpoint, data);
@@ -651,6 +653,10 @@ const Automation = () => {
 															)
 														) {
 															triggerManualJob("compliance-data-retention");
+														} else if (
+															automation.queue.includes("log-cleanup")
+														) {
+															triggerManualJob("log-cleanup");
 														}
 													}}
 													className="inline-flex items-center justify-center w-8 h-8 border border-transparent rounded text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 transition-colors duration-200 flex-shrink-0"
@@ -820,6 +826,10 @@ const Automation = () => {
 																	)
 																) {
 																	triggerManualJob("compliance-data-retention");
+																} else if (
+																	automation.queue.includes("log-cleanup")
+																) {
+																	triggerManualJob("log-cleanup");
 																}
 															}}
 															className="inline-flex items-center justify-center w-6 h-6 border border-transparent rounded text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 transition-colors duration-200"

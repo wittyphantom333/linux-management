@@ -1550,7 +1550,7 @@ async function computePolicyForHost(hostId) {
 		const methodNames = (tech.methods || []).map(
 			(m) => `${m.name || m.id}(${m.type})`,
 		);
-		logger.info(
+		logger.debug(
 			`[ConfigMgmt] Policy technique "${tech.name}" v${tech.version}: ${tech.methods?.length || 0} method(s) [${methodNames.join(", ")}]`,
 		);
 	}
@@ -1744,7 +1744,7 @@ router.post("/agent/report", async (req, res) => {
 				const methodSummary = (dr.methods || [])
 					.map((m) => `${m.method_name || m.method_id}:${m.status}`)
 					.join(", ");
-				logger.info(
+				logger.debug(
 					`[ConfigMgmt]   → Directive "${dr.directive_name}": ${methodCount} method result(s) [${methodSummary}] status=${dr.status}`,
 				);
 			}

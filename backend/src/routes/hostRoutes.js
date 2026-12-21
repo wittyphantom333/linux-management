@@ -277,6 +277,30 @@ router.get("/agent/version", validateApiCredentials, async (req, res) => {
 			autoUpdateDisabledReason = "Auto-update is disabled for this host";
 		}
 
+		// Record the running version here: steady-state agents only /ping (which
+		// carries no version), so after an upgrade agent_version stayed stale
+		// until some report section happened to change.
+		const reportedVersion = String(req.query.currentVersion || "").replace(
+			/^v/,
+			"",
+		);
+		if (
+			host &&
+			/^\d+\.\d+\.\d+$/.test(reportedVersion) &&
+			host.agent_version !== reportedVersion
+		) {
+			await prisma.hosts
+				.update({
+					where: { id: host.id },
+					data: { agent_version: reportedVersion },
+				})
+				.catch((err) =>
+					logger.warn(
+						`Failed to record agent version for ${host.api_id}: ${err.message}`,
+					),
+				);
+		}
+
 		// Get architecture parameter (default to amd64 for Go agents)
 		const architecture = req.query.arch || "amd64";
 
@@ -369,7 +393,7 @@ router.get("/agent/version", validateApiCredentials, async (req, res) => {
 						knownVersion,
 					);
 					if (serverVersion) {
-						logger.info(
+						logger.debug(
 							`✅ Extracted version ${serverVersion} from binary by scanning for the version banner`,
 						);
 					}

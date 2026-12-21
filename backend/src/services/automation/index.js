@@ -25,6 +25,7 @@ const AlertCleanup = require("./alertCleanup");
 const HostStatusMonitor = require("./hostStatusMonitor");
 const ComplianceScanCleanup = require("./complianceScanCleanup");
 const ComplianceDataRetention = require("./complianceDataRetention");
+const LogCleanup = require("./logCleanup");
 
 // Queue names
 const QUEUE_NAMES = {
@@ -42,6 +43,7 @@ const QUEUE_NAMES = {
 	COMPLIANCE: "compliance",
 	COMPLIANCE_SCAN_CLEANUP: "compliance-scan-cleanup",
 	COMPLIANCE_DATA_RETENTION: "compliance-data-retention",
+	LOG_CLEANUP: "log-cleanup",
 };
 
 /**
@@ -135,6 +137,7 @@ class QueueManager {
 			new ComplianceScanCleanup(this);
 		this.automations[QUEUE_NAMES.COMPLIANCE_DATA_RETENTION] =
 			new ComplianceDataRetention(this);
+		this.automations[QUEUE_NAMES.LOG_CLEANUP] = new LogCleanup(this);
 
 		logger.info("✅ All automation classes initialized");
 	}
@@ -278,6 +281,15 @@ class QueueManager {
 			QUEUE_NAMES.COMPLIANCE_DATA_RETENTION,
 			this.automations[QUEUE_NAMES.COMPLIANCE_DATA_RETENTION].process.bind(
 				this.automations[QUEUE_NAMES.COMPLIANCE_DATA_RETENTION],
+			),
+			workerOptions,
+		);
+
+		// Log Cleanup Worker
+		this.workers[QUEUE_NAMES.LOG_CLEANUP] = new Worker(
+			QUEUE_NAMES.LOG_CLEANUP,
+			this.automations[QUEUE_NAMES.LOG_CLEANUP].process.bind(
+				this.automations[QUEUE_NAMES.LOG_CLEANUP],
 			),
 			workerOptions,
 		);
@@ -868,6 +880,7 @@ class QueueManager {
 		await this.automations[QUEUE_NAMES.HOST_STATUS_MONITOR].schedule();
 		await this.automations[QUEUE_NAMES.COMPLIANCE_SCAN_CLEANUP].schedule();
 		await this.automations[QUEUE_NAMES.COMPLIANCE_DATA_RETENTION].schedule();
+		await this.automations[QUEUE_NAMES.LOG_CLEANUP].schedule();
 	}
 
 	/**
@@ -929,6 +942,10 @@ class QueueManager {
 		return this.automations[
 			QUEUE_NAMES.COMPLIANCE_DATA_RETENTION
 		].triggerManual();
+	}
+
+	async triggerLogCleanup() {
+		return this.automations[QUEUE_NAMES.LOG_CLEANUP].triggerManual();
 	}
 
 	/**
