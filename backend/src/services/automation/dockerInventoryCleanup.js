@@ -3,7 +3,14 @@ const logger = require("../../utils/logger");
 
 /**
  * Docker Inventory Cleanup Automation
- * Removes Docker containers and images for hosts that no longer exist
+ * Removes Docker containers and images for hosts that no longer exist,
+ * plus containers that have disappeared from a live host's inventory.
+ *
+ * Ingest is upsert-only (integrationRoutes/dockerRoutes), and every container
+ * included in an agent report is stamped with the same last_checked time.
+ * Anything older than that host's newest row was absent from the latest
+ * collection — one-shot executor/task containers (e.g. Appwrite functions)
+ * would otherwise accumulate forever.
  */
 class DockerInventoryCleanup {
 	constructor(queueManager) {
@@ -58,7 +65,33 @@ class DockerInventoryCleanup {
 				}
 			}
 
-			// Step 2: Find and delete orphaned images (images with no containers using them)
+			// Step 2: Delete stale containers (rows absent from the host's latest collection)
+			const perHostWatermarks = await prisma.docker_containers.groupBy({
+				by: ["host_id"],
+				_max: { last_checked: true },
+			});
+
+			let deletedStaleContainersCount = 0;
+			const staleHosts = [];
+
+			for (const { host_id, _max } of perHostWatermarks) {
+				const watermark = _max.last_checked;
+				if (!watermark) continue;
+
+				const result = await prisma.docker_containers.deleteMany({
+					where: { host_id, last_checked: { lt: watermark } },
+				});
+
+				if (result.count > 0) {
+					deletedStaleContainersCount += result.count;
+					staleHosts.push({ host_id, deleted: result.count });
+					logger.info(
+						`🗑️ Deleted ${result.count} stale containers for host_id: ${host_id} (watermark: ${watermark.toISOString()})`,
+					);
+				}
+			}
+
+			// Step 3: Find and delete orphaned images (images with no containers using them)
 			const orphanedImages = await prisma.docker_images.findMany({
 				where: {
 					docker_containers: {
@@ -111,14 +144,16 @@ class DockerInventoryCleanup {
 
 			const executionTime = Date.now() - startTime;
 			logger.info(
-				`✅ Docker inventory cleanup completed in ${executionTime}ms - Deleted ${deletedContainersCount} containers and ${deletedImagesCount} images`,
+				`✅ Docker inventory cleanup completed in ${executionTime}ms - Deleted ${deletedContainersCount} orphaned containers, ${deletedStaleContainersCount} stale containers and ${deletedImagesCount} images`,
 			);
 
 			return {
 				success: true,
 				deletedContainersCount,
+				deletedStaleContainersCount,
 				deletedImagesCount,
 				deletedContainers,
+				staleHosts,
 				deletedImages,
 				executionTime,
 			};
