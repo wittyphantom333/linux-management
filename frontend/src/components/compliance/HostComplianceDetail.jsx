@@ -61,6 +61,21 @@ const HostComplianceDetail = ({ hostId }) => {
 	const [ai_applying, set_ai_applying] = useState(false);
 	const [ai_plan, set_ai_plan] = useState(null);
 	const [ai_error, set_ai_error] = useState(null);
+	// Per-rule supervised apply (for AI-skipped rules the human approves)
+	const [rule_applying, set_rule_applying] = useState(null); // rule_id in flight
+	const [applied_rules, set_applied_rules] = useState({}); // rule_id -> true
+
+	const apply_single_rule = async (rule_id) => {
+		set_rule_applying(rule_id);
+		try {
+			await complianceAPI.remediateRule(hostId, rule_id);
+			set_applied_rules((prev) => ({ ...prev, [rule_id]: true }));
+		} catch (e) {
+			set_ai_error(e.response?.data?.error || e.message || "Apply failed");
+		} finally {
+			set_rule_applying(null);
+		}
+	};
 
 	const run_ai_triage = async () => {
 		set_ai_open(true);
@@ -550,30 +565,60 @@ const HostComplianceDetail = ({ hostId }) => {
 								) : null}
 
 								<ul className="space-y-1 max-h-[50vh] overflow-auto mb-3">
-									{(ai_plan.plan || []).map((p) => (
-										<li
-											key={p.rule_id}
-											className="text-sm border-b border-secondary-100 dark:border-secondary-700 py-1"
-										>
-											<span
-												className={`inline-block px-1.5 py-0.5 rounded text-xs font-medium mr-2 ${
-													p.decision === "remediate"
-														? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
-														: "bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-secondary-400"
-												}`}
+									{(ai_plan.plan || []).map((p) => {
+										const done =
+											applied_rules[p.rule_id] ||
+											(ai_plan.applied || []).some(
+												(a) => a.rule_id === p.rule_id,
+											);
+										const busy = rule_applying === p.rule_id;
+										return (
+											<li
+												key={p.rule_id}
+												className="flex items-start justify-between gap-2 text-sm border-b border-secondary-100 dark:border-secondary-700 py-1"
 											>
-												{p.decision}
-											</span>
-											<span className="font-medium text-secondary-800 dark:text-secondary-200">
-												{p.title}
-											</span>
-											{p.reason && (
-												<span className="block text-xs text-secondary-500 dark:text-secondary-400 ml-1">
-													{p.reason}
-												</span>
-											)}
-										</li>
-									))}
+												<div className="min-w-0">
+													<span
+														className={`inline-block px-1.5 py-0.5 rounded text-xs font-medium mr-2 ${
+															p.decision === "remediate"
+																? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
+																: "bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-secondary-400"
+														}`}
+													>
+														{p.decision}
+													</span>
+													<span className="font-medium text-secondary-800 dark:text-secondary-200">
+														{p.title}
+													</span>
+													{p.reason && (
+														<span className="block text-xs text-secondary-500 dark:text-secondary-400 ml-1">
+															{p.reason}
+														</span>
+													)}
+												</div>
+												<div className="flex-shrink-0">
+													{done ? (
+														<span className="text-xs text-green-600 dark:text-green-400 whitespace-nowrap">
+															Applied ✓
+														</span>
+													) : (
+														<button
+															type="button"
+															onClick={() => apply_single_rule(p.rule_id)}
+															disabled={!!rule_applying}
+															className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium border border-secondary-300 dark:border-secondary-600 text-secondary-700 dark:text-secondary-300 hover:bg-secondary-100 dark:hover:bg-secondary-700 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+															title="Apply this rule's OpenSCAP fix (supervised)"
+														>
+															{busy && (
+																<RefreshCw className="h-3 w-3 animate-spin" />
+															)}
+															Apply (OpenSCAP)
+														</button>
+													)}
+												</div>
+											</li>
+										);
+									})}
 								</ul>
 
 								{(!ai_plan.applied || ai_plan.applied.length === 0) && (
