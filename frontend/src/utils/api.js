@@ -49,20 +49,65 @@ api.interceptors.request.use(
 	},
 );
 
+// Single-flight silent refresh: concurrent 401s share one refresh request so we
+// don't rotate the access token multiple times (and so the retries all see the
+// same freshly-issued token). Uses a bare axios call to avoid re-entering this
+// interceptor.
+let refreshPromise = null;
+const refreshAccessToken = () => {
+	if (!refreshPromise) {
+		refreshPromise = axios
+			.post(`${API_BASE_URL}/auth/refresh-token`, null, {
+				withCredentials: true,
+			})
+			.finally(() => {
+				refreshPromise = null;
+			});
+	}
+	return refreshPromise;
+};
+
 // Response interceptor
 api.interceptors.response.use(
 	(response) => response,
-	(error) => {
-		if (error.response?.status === 401) {
-			// Don't redirect if we're on the login/landing page or if it's a TFA verification error
-			const currentPath = window.location.pathname;
-			const isTfaError = error.config?.url?.includes("/verify-tfa");
-			const isPublicPage = currentPath === "/login" || currentPath === "/";
+	async (error) => {
+		const originalRequest = error.config;
+		const status = error.response?.status;
+		const url = originalRequest?.url || "";
+		const currentPath = window.location.pathname;
+		const isPublicPage = currentPath === "/login" || currentPath === "/";
+		const isTfaError = url.includes("/verify-tfa");
+		// Never try to refresh a request that is itself an auth call.
+		const isAuthCall =
+			url.includes("/auth/login") ||
+			url.includes("/auth/refresh-token") ||
+			url.includes("/auth/verify-tfa");
 
-			if (!isPublicPage && !isTfaError) {
-				// Handle unauthorized - clear user state and redirect
-				// Note: Token is in httpOnly cookie (server clears on logout)
-				localStorage.removeItem("user");
+		// On an expired/invalid access token, attempt a silent refresh once and
+		// replay the original request. This keeps the user logged in for the
+		// lifetime of the refresh cookie (7d, or 30d with remember-me) instead of
+		// bouncing to /login the moment a 1-hour access token lapses.
+		if (
+			status === 401 &&
+			originalRequest &&
+			!originalRequest._retry &&
+			!isAuthCall &&
+			!isPublicPage
+		) {
+			originalRequest._retry = true;
+			try {
+				await refreshAccessToken();
+				return api(originalRequest);
+			} catch (_refreshError) {
+				// Refresh failed — the session is genuinely gone; fall through.
+			}
+		}
+
+		if (status === 401 && !isPublicPage && !isTfaError) {
+			// Auth is unrecoverable - clear user state and redirect.
+			// Note: Token is in httpOnly cookie (server clears on logout)
+			localStorage.removeItem("user");
+			if (window.location.pathname !== "/login") {
 				window.location.href = "/login";
 			}
 		}

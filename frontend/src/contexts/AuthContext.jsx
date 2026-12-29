@@ -124,12 +124,34 @@ export const AuthProvider = ({ children }) => {
 		const abortController = new AbortController();
 
 		const validateSession = async () => {
-			try {
-				// First, try to validate via API using httpOnly cookies
-				const response = await fetch("/api/v1/auth/profile", {
+			const profileFetch = () =>
+				fetch("/api/v1/auth/profile", {
 					credentials: "include",
 					signal: abortController.signal,
 				});
+
+			try {
+				// First, try to validate via API using httpOnly cookies
+				let response = await profileFetch();
+
+				// If the short-lived access cookie has lapsed (1h), attempt a silent
+				// refresh before concluding the user is logged out. A still-valid
+				// refresh cookie (7d) should keep the session alive across reloads.
+				if (response.status === 401) {
+					try {
+						const refresh = await fetch("/api/v1/auth/refresh-token", {
+							method: "POST",
+							credentials: "include",
+							signal: abortController.signal,
+						});
+						if (refresh.ok) {
+							response = await profileFetch();
+						}
+					} catch (refreshError) {
+						if (refreshError.name === "AbortError") return;
+						devLog("Silent refresh during bootstrap failed:", refreshError);
+					}
+				}
 
 				if (response.ok) {
 					const data = await response.json();

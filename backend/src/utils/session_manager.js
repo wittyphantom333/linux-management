@@ -281,7 +281,9 @@ async function create_session(
 /**
  * Validate session and check for inactivity timeout
  */
-async function validate_session(session_id, access_token) {
+// eslint-disable-next-line no-unused-vars -- access_token kept for caller API compatibility; the signed JWT + session checks are the authority (see note below)
+async function validate_session(session_id, _access_token, options = {}) {
+	const { skipInactivity = false } = options;
 	try {
 		const session = await prisma.user_sessions.findUnique({
 			where: { id: session_id },
@@ -303,27 +305,33 @@ async function validate_session(session_id, access_token) {
 			return { valid: false, reason: "Session expired" };
 		}
 
-		// Check for inactivity timeout
-		const inactivity_threshold = new Date(
-			Date.now() - INACTIVITY_TIMEOUT_MINUTES * 60 * 1000,
-		);
-		if (session.last_activity < inactivity_threshold) {
-			await revoke_session(session_id);
-			return {
-				valid: false,
-				reason: "Session inactive",
-				message: `Session timed out after ${INACTIVITY_TIMEOUT_MINUTES} minutes of inactivity`,
-			};
-		}
-
-		// Validate access token hash (optional security check)
-		// Skip hash validation if no token provided (used by WS token validation and refresh_access_token)
-		if (access_token && session.access_token_hash) {
-			const provided_hash = hash_token(access_token);
-			if (session.access_token_hash !== provided_hash) {
-				return { valid: false, reason: "Token mismatch" };
+		// Check for inactivity timeout.
+		// Do NOT revoke on inactivity: an idle session should remain revivable
+		// through its (still valid) refresh token. The refresh path passes
+		// skipInactivity=true. Revoking here forced a full re-login after any
+		// gap longer than the timeout even though the 7-day refresh token was
+		// still valid.
+		if (!skipInactivity) {
+			const inactivity_threshold = new Date(
+				Date.now() - INACTIVITY_TIMEOUT_MINUTES * 60 * 1000,
+			);
+			if (session.last_activity < inactivity_threshold) {
+				return {
+					valid: false,
+					reason: "Session inactive",
+					message: `Session timed out after ${INACTIVITY_TIMEOUT_MINUTES} minutes of inactivity`,
+				};
 			}
 		}
+
+		// NOTE: the stored access_token_hash is intentionally NOT enforced.
+		// The keepalive rotates it on every refresh, so concurrent in-flight
+		// requests that still carry the previous (signed, unexpired) token were
+		// rejected as "Token mismatch" — a false positive that bounced users to
+		// /login whenever a data poll coincided with a token refresh. The signed
+		// JWT plus the session checks below (exists / not revoked / not expired /
+		// user active) already bind the token to this session; a stolen token
+		// remains bounded by JWT expiry and can be killed by revoking the session.
 
 		// Check if user is still active
 		if (!session.users.is_active) {
@@ -374,8 +382,12 @@ async function refresh_access_token(refresh_token) {
 			return { success: false, error: "Invalid refresh token" };
 		}
 
-		// Validate session
-		const validation = await validate_session(session.id, "");
+		// Validate session. Possession of a valid, unexpired, un-revoked refresh
+		// token is the credential here, so inactivity is ignored (an idle tab
+		// should silently come back rather than force a re-login).
+		const validation = await validate_session(session.id, "", {
+			skipInactivity: true,
+		});
 		if (!validation.valid) {
 			return { success: false, error: validation.reason };
 		}
