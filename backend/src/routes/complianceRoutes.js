@@ -1268,11 +1268,28 @@ router.get("/scans/history", async (req, res) => {
 					compliance_profiles: {
 						select: { name: true, type: true },
 					},
-					_count: { select: { compliance_results: true } },
 				},
 			}),
 			prisma.compliance_scans.count({ where }),
 		]);
+
+		// Per-scan result counts. Prisma's `_count: { compliance_results }` on the
+		// 35M-row compliance_results table took ~38s per page (it didn't use the
+		// scan_id index), blowing past the client's 10s timeout so the UI rendered
+		// "no history". One indexed grouped query over just this page's scan ids is
+		// a few ms.
+		const scanIds = scans.map((s) => s.id);
+		const resultCountMap = new Map();
+		if (scanIds.length > 0) {
+			const grouped = await prisma.compliance_results.groupBy({
+				by: ["scan_id"],
+				where: { scan_id: { in: scanIds } },
+				_count: { _all: true },
+			});
+			for (const g of grouped) {
+				resultCountMap.set(g.scan_id, g._count._all);
+			}
+		}
 
 		const rows = scans.map((s) => {
 			const duration_ms =
@@ -1296,7 +1313,7 @@ router.get("/scans/history", async (req, res) => {
 				skipped: s.skipped,
 				not_applicable: s.not_applicable,
 				score: s.score,
-				results_stored: s._count.compliance_results,
+				results_stored: resultCountMap.get(s.id) || 0,
 				error_message: s.error_message,
 			};
 		});
