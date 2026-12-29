@@ -265,50 +265,107 @@ async function callGemini(apiKey, model, messages, options = {}) {
 	return data.candidates?.[0]?.content?.parts?.[0]?.text || "";
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
  * Call Ollama API (uses Ollama's OpenAI-compatible /v1/chat/completions endpoint)
+ *
+ * Adds a bounded client-side timeout and one retry on transient failures. The
+ * configured model may be a *cloud* (`:cloud`) reasoning model proxied through
+ * the llm gateway; when the upstream stalls, a bare fetch hung until the
+ * browser's 120s timeout and surfaced as a generic "AI request failed". A
+ * bounded abort plus a single retry turns most stalls/429s/5xx into either a
+ * quick success or a clear "timed out after Ns" error.
  */
 async function callOllama(apiKey, model, messages, options = {}, baseUrl) {
 	const url = (baseUrl || PROVIDERS.ollama.baseUrl).replace(/\/+$/, "");
 
 	const headers = { "Content-Type": "application/json" };
-	// Most self-hosted Ollama servers don't require auth, but allow one for proxied/secured setups
+	// Most self-hosted Ollama servers don't require auth, but allow one for
+	// proxied/secured setups.
 	if (apiKey) {
 		headers.Authorization = `Bearer ${apiKey}`;
 	}
 
-	const response = await fetch(`${url}/v1/chat/completions`, {
-		method: "POST",
-		headers,
-		body: JSON.stringify({
-			model: model || PROVIDERS.ollama.defaultModel,
-			messages,
-			max_tokens: options.maxTokens || 1024,
-			temperature: options.temperature || 0.7,
-			stream: false,
-			// Agent-loop turns need one fast COMMAND line, not a 90s+ thinking
-			// phase (Windows+agent prompts blew past the gateway timeout even
-			// with a 600-token cap). This gateway suppresses reasoning when
-			// think:false — verified mechanism, unlike the /no_think text suffix.
-			...(options.agentLoop ? { think: false } : {}),
-		}),
+	// Reasoning models burn the token budget on "thinking" before emitting
+	// content. For agent-loop turns (one fast COMMAND line) and short
+	// completions we suppress reasoning so the reply is the real answer and not
+	// a thinking trace that eats a 100-token budget and returns empty content.
+	const disableThink = options.agentLoop || options.type === "completion";
+
+	const requestBody = JSON.stringify({
+		model: model || PROVIDERS.ollama.defaultModel,
+		messages,
+		max_tokens: options.maxTokens || 1024,
+		temperature: options.temperature || 0.7,
+		stream: false,
+		...(disableThink ? { think: false } : {}),
 	});
 
-	if (!response.ok) {
-		const error = await response.text();
-		throw new Error(`Ollama API error: ${response.status} - ${error}`);
+	// Completions must feel instant; assistant turns get up to 100s so a slow
+	// cloud model still finishes before the frontend's 120s ceiling.
+	const timeoutMs =
+		options.timeoutMs ?? (options.type === "completion" ? 20_000 : 100_000);
+	const maxAttempts = 2;
+	let lastError = null;
+
+	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), timeoutMs);
+		try {
+			const response = await fetch(`${url}/v1/chat/completions`, {
+				method: "POST",
+				headers,
+				body: requestBody,
+				signal: controller.signal,
+			});
+
+			if (!response.ok) {
+				const error = await response.text();
+				const transient = response.status === 429 || response.status >= 500;
+				if (transient && attempt < maxAttempts) {
+					lastError = new Error(
+						`Ollama API error: ${response.status} - ${error}`,
+					);
+					await sleep(1000 * attempt);
+					continue;
+				}
+				throw new Error(`Ollama API error: ${response.status} - ${error}`);
+			}
+
+			const data = await response.json();
+			const message = data.choices?.[0]?.message;
+			if (message?.content) return message.content;
+			// Some reasoning models (e.g. qwen3.8:27b) burn the token budget on
+			// the "reasoning" field and leave "content" empty; fall back so the
+			// UI gets text. Strip "COMMAND:" lines from the raw thinking trace
+			// first — the agent loop must never auto-execute a command the model
+			// only drafted mid-thought.
+			const reasoning = message?.reasoning || message?.thinking || "";
+			return reasoning ? reasoning.replace(/^\s*COMMAND:.*$/gim, "") : "";
+		} catch (err) {
+			lastError =
+				err.name === "AbortError"
+					? new Error(
+							`AI request timed out after ${Math.round(timeoutMs / 1000)}s`,
+						)
+					: err;
+			const retryable =
+				err.name === "AbortError" ||
+				err.name === "TypeError" ||
+				err.code === "ECONNRESET" ||
+				err.code === "ETIMEDOUT";
+			if (retryable && attempt < maxAttempts) {
+				await sleep(1000 * attempt);
+				continue;
+			}
+			throw lastError;
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
-	const data = await response.json();
-	const message = data.choices?.[0]?.message;
-	if (message?.content) return message.content;
-	// Some reasoning models (e.g. qwen3.8:27b) burn the token budget on the
-	// "reasoning" field and leave "content" empty; fall back so the UI gets
-	// text. Strip "COMMAND:" lines from the raw thinking trace first — the
-	// agent loop must never auto-execute a command the model only drafted
-	// mid-thought.
-	const reasoning = message?.reasoning || message?.thinking || "";
-	return reasoning ? reasoning.replace(/^\s*COMMAND:.*$/gim, "") : "";
+	throw lastError || new Error("Ollama request failed");
 }
 
 /**
@@ -386,6 +443,8 @@ async function callAI(settings, prompt, options = {}) {
 				: 4096,
 		temperature: options.type === "completion" ? 0.3 : 0.7,
 		agentLoop: options.agentLoop,
+		type: options.type,
+		timeoutMs: options.timeoutMs,
 	};
 
 	switch (ai_provider) {
