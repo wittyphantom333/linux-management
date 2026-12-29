@@ -273,35 +273,42 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 
 	// Commands that would block the terminal forever (interactive/streaming)
 	const INTERACTIVE_CMD_RE =
-		/^\s*(top|htop|less|more|vim|vi|nano|watch|ssh|telnet)\b|^\s*(tail|journalctl|dmesg)\b.*\s-[fF]\b/;
+		/^\s*(top|htop|less|more|vim|vi|nano|watch|ssh|telnet|man)\b|^\s*(tail|journalctl|dmesg)\b.*\s-[fF]\b/;
+
+	// Tools that open an interactive pager on a real TTY and accept --no-pager.
+	// NOTE: only systemd tools take this flag. docker/podman/npm/ip/man do NOT
+	// — appending --no-pager to them made every diagnostic error out.
+	const SYSTEMD_PAGER_TOOLS = new Set([
+		"systemctl",
+		"journalctl",
+		"loginctl",
+		"machinectl",
+		"networkctl",
+		"timedatectl",
+		"hostnamectl",
+		"localectl",
+		"resolvectl",
+		"busctl",
+	]);
 
 	// Make AI-proposed commands safe on an interactive PTY: block pagers and
-	// follow-mode, and add --no-pager to tools that page by default
+	// follow-mode, and suppress paging for the tools that page by default.
+	// The flag is inserted right after the tool (not tacked onto the end of the
+	// string) so compound/piped commands aren't corrupted, and it is only
+	// added for single, unpiped commands (a pipe already disables the pager).
 	const sanitizeAgentCommand = (cmd) => {
 		const trimmed = cmd.trim();
+		if (!trimmed) return null;
 		if (INTERACTIVE_CMD_RE.test(trimmed)) return null;
-		const parts = trimmed.split(/\s+/);
-		const tool = parts[0];
-		const pagers = [
-			"systemctl",
-			"journalctl",
-			"ip",
-			"ipctl",
-			"git",
-			"docker",
-			"docker-compose",
-			"podman",
-			"npm",
-			"man",
-			"loginctl",
-			"machinectl",
-			"networkctl",
-			"timedatectl",
-			"hostnamectl",
-			"busctl",
-		];
-		if (pagers.includes(tool) && !trimmed.includes("--no-pager")) {
-			return `${trimmed} --no-pager`;
+		if (trimmed.includes("--no-pager")) return trimmed;
+		if (/[|;&]/.test(trimmed)) return trimmed;
+		const first = trimmed.split(/\s+/)[0];
+		if (SYSTEMD_PAGER_TOOLS.has(first)) {
+			const rest = trimmed.slice(first.length).trim();
+			return `${first} --no-pager${rest ? ` ${rest}` : ""}`;
+		}
+		if (first === "git") {
+			return `git --no-pager ${trimmed.slice(3).trim()}`.trim();
 		}
 		return trimmed;
 	};
