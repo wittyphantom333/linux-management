@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -1298,13 +1299,33 @@ var complianceScanCancel context.CancelFunc
 var complianceScanCancelMu sync.Mutex
 
 func wsLoop(out chan<- wsMsg, dockerEvents <-chan interface{}) {
-	backoff := time.Second
+	const (
+		minBackoff = 1 * time.Second
+		maxBackoff = 30 * time.Second
+		// A connection that stayed up at least this long is "healthy", so the
+		// next reconnect should be fast again. Without resetting, backoff grew
+		// monotonically and after ~6 lifetime disconnects every drop waited
+		// ~30s to reconnect — even after connections that were healthy for hours.
+		healthyThreshold = 60 * time.Second
+	)
+	backoff := minBackoff
 	for {
+		start := time.Now()
 		if err := connectOnce(out, dockerEvents); err != nil {
 			logger.WithError(err).Warn("ws disconnected; retrying")
 		}
-		time.Sleep(backoff)
-		if backoff < 30*time.Second {
+		if time.Since(start) > healthyThreshold {
+			backoff = minBackoff
+		}
+		// Jitter (up to 50%) so a fleet-wide drop — a server restart/deploy
+		// drops every agent at once — doesn't reconnect all agents in lockstep
+		// (thundering herd against the server).
+		jitter := time.Duration(0)
+		if half := backoff / 2; half > 0 {
+			jitter = time.Duration(mrand.Int64N(int64(half)))
+		}
+		time.Sleep(backoff + jitter)
+		if backoff < maxBackoff {
 			backoff *= 2
 		}
 	}
@@ -1402,11 +1423,13 @@ func connectOnce(out chan<- wsMsg, dockerEvents <-chan interface{}) error {
 	}()
 
 	// Set read deadlines and extend them on pong frames to avoid idle timeouts.
-	// 30s = 3 missed pongs at the 10s ping cadence — still generous, but
-	// detects a dead peer faster than the old 90s window.
-	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	// 45s = ~4 missed pongs at the 10s ping cadence. The old 90s was too slow to
+	// notice a dead peer, but a tight 30s dropped healthy connections whenever a
+	// CPU-saturated host (e.g. mid-OpenSCAP-scan) starved the agent's pong
+	// handling. 45s tolerates load while still detecting a dead peer quickly.
+	_ = conn.SetReadDeadline(time.Now().Add(45 * time.Second))
 	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		return conn.SetReadDeadline(time.Now().Add(45 * time.Second))
 	})
 
 	// SECURITY: Limit WebSocket message size to prevent DoS attacks (64KB max)
