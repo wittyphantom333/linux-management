@@ -26,6 +26,59 @@ const {
 	pushRebootHost,
 } = require("../services/agentWs");
 const { compareVersions } = require("../services/automation/shared/utils");
+
+// Auto-update nudge fired from the frequent /ping: when a host's known agent
+// version is behind the latest release, send a one-shot WS update notification.
+// The agent re-verifies its own running version before updating
+// (updateAgent -> getServerVersionInfo), so a stale/incorrect nudge can never
+// loop. A per-host+version cooldown avoids sending one on every ping.
+const autoUpdateNudgeCache = new Map();
+const AUTO_UPDATE_NUDGE_TTL_MS = 30 * 60 * 1000; // 30 min per host+version
+
+// Periodic fleet-wide nudge: when the agents/ binary (currentVersion, what
+// agents actually pull) is newer than a connected agent's running version,
+// send a one-shot WS update notification. The agent re-verifies before
+// updating (updateAgent -> getServerVersionInfo), so this is loop-safe;
+// the per-host+version cache prevents re-nudging. Restores "updates apply
+// on next check-in" without the per-ping update loop of the old path.
+async function runFleetUpdateNudge() {
+	try {
+		const svc = require("../services/agentVersionService");
+		const target = svc.currentVersion;
+		if (!target || /unknown/i.test(target)) return;
+		const agentWs = require("../services/agentWs");
+		const rows = await prisma.$queryRaw`
+			SELECT api_id, agent_version FROM hosts
+			WHERE agent_version IS NOT NULL AND agent_version <> ''
+			  AND agent_version <> 'unknown' AND agent_version <> ${target}`;
+		const nowTs = Date.now();
+		for (const h of rows) {
+			if (compareVersions(target, h.agent_version) <= 0) continue;
+			const key = `${h.api_id}:${target}`;
+			if (
+				nowTs - (autoUpdateNudgeCache.get(key) || 0) <=
+				AUTO_UPDATE_NUDGE_TTL_MS
+			) {
+				continue;
+			}
+			// Must be connected; skip (no cache) so we retry once it reconnects.
+			if (!agentWs.isConnected(h.api_id)) continue;
+			// Trigger a REPORT, not a forced notification: the report-cycle
+			// self-check fetches the SHA256-verified version from /hosts/agent/version
+			// and updates if genuinely behind. Same path scheduled self-update uses;
+			// the forced-notification path fails for 1.6.18+ agents (no inline hash).
+			agentWs.pushReportNow(h.api_id, { forceCM: false });
+			autoUpdateNudgeCache.set(key, nowTs);
+			logger.info(
+				`📤 Fleet update nudge (report_now) -> ${h.api_id}: ${h.agent_version} -> ${target}`,
+			);
+		}
+	} catch (nudgeErr) {
+		logger.warn(`Fleet update nudge failed: ${nudgeErr.message}`);
+	}
+}
+setTimeout(runFleetUpdateNudge, 25 * 1000);
+setInterval(runFleetUpdateNudge, 5 * 60 * 1000);
 const { redis } = require("../services/automation/shared/redis");
 const { verifyApiKey } = require("../utils/apiKeyUtils");
 const { encrypt, decrypt } = require("../utils/encryption");
@@ -1407,6 +1460,44 @@ router.post("/ping", validateApiCredentials, async (req, res) => {
 				message: "Update interval changed. Restart the agent service to apply.",
 				command: "update-crontab",
 			};
+		}
+
+		// Auto-update on check-in: if this agent is behind the latest release,
+		// push a one-shot update notification (agent self-verifies -> loop-safe).
+		try {
+			const svc = require("../services/agentVersionService");
+			const latest = svc.currentVersion;
+			const cur = req.hostRecord.agent_version;
+			if (
+				latest &&
+				cur &&
+				cur !== "unknown" &&
+				compareVersions(latest, cur) > 0
+			) {
+				const nkey = `${req.hostRecord.api_id}:${latest}`;
+				const nowTs = Date.now();
+				if (
+					nowTs - (autoUpdateNudgeCache.get(nkey) || 0) >
+					AUTO_UPDATE_NUDGE_TTL_MS
+				) {
+					const { pushUpdateNotification } = require("../services/agentWs");
+					const notified = pushUpdateNotification(req.hostRecord.api_id, {
+						version: latest,
+						force: true,
+						downloadUrl: "/api/v1/hosts/agent/download",
+						message: `Update available: ${latest}`,
+					});
+					if (notified) {
+						autoUpdateNudgeCache.set(nkey, nowTs);
+						response.agentUpdateNotified = latest;
+						logger.info(
+							`📤 Auto-update nudge sent to ${req.hostRecord.api_id}: ${cur} -> ${latest}`,
+						);
+					}
+				}
+			}
+		} catch (nudgeErr) {
+			logger.warn(`Agent auto-update nudge failed: ${nudgeErr.message}`);
 		}
 
 		res.json(response);
