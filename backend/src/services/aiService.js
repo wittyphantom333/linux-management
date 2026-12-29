@@ -291,7 +291,8 @@ async function callOllama(apiKey, model, messages, options = {}, baseUrl) {
 	// content. For agent-loop turns (one fast COMMAND line) and short
 	// completions we suppress reasoning so the reply is the real answer and not
 	// a thinking trace that eats a 100-token budget and returns empty content.
-	const disableThink = options.agentLoop || options.type === "completion";
+	const disableThink =
+		options.agentLoop || options.type === "completion" || options.noThink;
 
 	const requestBody = JSON.stringify({
 		model: model || PROVIDERS.ollama.defaultModel,
@@ -444,6 +445,7 @@ async function callAI(settings, prompt, options = {}) {
 		temperature: options.type === "completion" ? 0.3 : 0.7,
 		agentLoop: options.agentLoop,
 		type: options.type,
+		noThink: options.noThink,
 		timeoutMs: options.timeoutMs,
 	};
 
@@ -554,14 +556,28 @@ async function getAssistance(
  */
 function extractJsonArray(text) {
 	if (!text) return null;
-	const start = text.indexOf("[");
-	const end = text.lastIndexOf("]");
-	if (start === -1 || end === -1 || end <= start) return null;
-	try {
-		return JSON.parse(text.slice(start, end + 1));
-	} catch (_e) {
-		return null;
+	// Strip markdown code fences if present.
+	const cleaned = text.replace(/```(?:json)?/gi, "").trim();
+	const start = cleaned.indexOf("[");
+	const end = cleaned.lastIndexOf("]");
+	if (start !== -1 && end > start) {
+		try {
+			const arr = JSON.parse(cleaned.slice(start, end + 1));
+			if (Array.isArray(arr)) return arr;
+		} catch (_e) {
+			// fall through to object fallback
+		}
 	}
+	// Fallback: the model returned an object like { "decisions": [...] }.
+	try {
+		const obj = JSON.parse(cleaned);
+		for (const key of ["decisions", "rules", "result", "results"]) {
+			if (Array.isArray(obj?.[key])) return obj[key];
+		}
+	} catch (_e) {
+		// ignore
+	}
+	return null;
 }
 
 /**
@@ -577,12 +593,20 @@ function extractJsonArray(text) {
  * nothing), which is the safe default.
  */
 async function triageRemediation(settings, host, rules) {
-	const input = (rules || []).slice(0, 40).map((r) => ({
-		rule_id: r.rule_id,
-		title: (r.title || "").slice(0, 140),
-		severity: r.severity || "unknown",
-		fix: (r.remediation || "").slice(0, 600),
-	}));
+	// Prioritise the most severe failures, cap the set to keep the prompt (and
+	// the model's JSON reply) small enough to not get truncated/over-thought by
+	// a flash reasoning model.
+	const sevRank = { critical: 0, high: 1, medium: 2, low: 3 };
+	const input = (rules || [])
+		.slice()
+		.sort((a, b) => (sevRank[a.severity] ?? 4) - (sevRank[b.severity] ?? 4))
+		.slice(0, 25)
+		.map((r) => ({
+			rule_id: r.rule_id,
+			title: (r.title || "").slice(0, 140),
+			severity: r.severity || "unknown",
+			fix: (r.remediation || "").slice(0, 600),
+		}));
 	const validIds = new Set(input.map((r) => r.rule_id));
 
 	const prompt = `You are triaging CIS compliance failures on a server. Each rule below already has a fix script that the server will run automatically; you are deciding which fixes are SAFE to apply now.
@@ -601,7 +625,7 @@ Respond with STRICT JSON only — an array; no prose, no code fences:
 
 	let raw;
 	try {
-		raw = await callAI(settings, prompt, { type: "assistant" });
+		raw = await callAI(settings, prompt, { type: "assistant", noThink: true });
 	} catch (error) {
 		logger.debug("AI remediation triage failed:", error.message);
 		return { decisions: [], source: "ai-error" };
