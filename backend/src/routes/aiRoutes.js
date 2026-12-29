@@ -377,9 +377,11 @@ router.post(
 
 			const { question, context, history, mode, os } = req.body;
 
-			// Sanitize history to prevent injection
+			// Sanitize history to prevent injection. Keep enough turns that a
+			// multi-step agent loop (each turn adds the step + command output)
+			// doesn't lose the original question / earlier results.
 			const sanitizedHistory = (history || [])
-				.slice(-10) // Keep last 10 messages max
+				.slice(-20) // Keep last 20 messages max
 				.filter((m) => m.role && m.content)
 				.map((m) => ({
 					role: m.role === "assistant" ? "assistant" : "user",

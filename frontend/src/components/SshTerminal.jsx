@@ -354,7 +354,16 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 		setAiLoading(true);
 
 		const execMode = aiExecMode;
-		const history = aiMessages.slice(-6);
+		// Running conversation that GROWS with each command + its output, so the
+		// model remembers what it already ran. (Previously `history` was captured
+		// once and each turn's `question` was overwritten with only the latest
+		// output — so multi-step tasks "forgot" earlier results fast.)
+		const conversation = [
+			...aiMessages
+				.slice(-8)
+				.map((m) => ({ role: m.role, content: String(m.content) })),
+			{ role: "user", content: userMessage },
+		];
 		let question = userMessage;
 
 		try {
@@ -365,7 +374,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 				const response = await aiAPI.assist({
 					question,
 					context: getTerminalContext(),
-					history,
+					history: conversation,
 					mode: execMode ? "execute" : "chat",
 					agentLoop: true,
 					os: host?.os_type || null,
@@ -413,13 +422,18 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 				execCommandToTerminal(command);
 				const output = await waitForTerminalOutput(before);
 
-				history.push({
+				// Persist this step AND its output into the running conversation so
+				// later turns can recall every command run so far.
+				conversation.push({
 					role: "assistant",
-					content: `${stepText}\n$ ${command}`,
+					content: stepText.trim() ? stepText.trim() : `Running: ${command}`,
 				});
-				question = `I ran the command you asked for.\n$ ${command}\nOutput:\n${
-					output || "(no output yet)"
-				}\n\nContinue: reply with another COMMAND line if you need more checks, or give your final answer if you're done.`;
+				conversation.push({
+					role: "user",
+					content: `$ ${command}\n${output || "(no output yet)"}`,
+				});
+				question =
+					"Continue based on everything so far — the terminal context and all the command outputs above. Reply with one COMMAND line if you need another check, or give your final answer if you're done.";
 			}
 			if (!finalAnswered && !aiAgentStopRef.current) {
 				// Turn cap reached: force a final answer instead of giving up
@@ -428,7 +442,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 						question:
 							"You've reached the command-turn limit. Based on everything you've seen so far, give your FINAL ANSWER now: your conclusion and the recommended next steps. Do not request any more commands.",
 						context: getTerminalContext(),
-						history,
+						history: conversation,
 						mode: execMode ? "execute" : "chat",
 						os: host?.os_type || null,
 					});
