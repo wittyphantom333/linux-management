@@ -7,6 +7,7 @@ const { authenticateToken } = require("../middleware/auth");
 const { v4: uuidv4, validate: uuidValidate } = require("uuid");
 const { verifyApiKey } = require("../utils/apiKeyUtils");
 const agentWs = require("../services/agentWs");
+const { triageRemediation } = require("../services/aiService");
 const { queueManager, QUEUE_NAMES } = require("../services/automation");
 const { redis } = require("../services/automation/shared/redis");
 const { AUDIT_EVENTS, logAuditEvent } = require("../utils/auditLogger");
@@ -2461,6 +2462,132 @@ router.post("/remediate/:hostId", async (req, res) => {
 	} catch (error) {
 		logger.error("[Compliance] Error triggering remediation:", error);
 		res.status(500).json({ error: "Failed to trigger remediation" });
+	}
+});
+
+/**
+ * POST /api/v1/compliance/ai-remediate/:hostId
+ * AI-assisted remediation (Tier 2): the model triages the host's failed rules
+ * and chooses WHICH stored, deterministic OpenSCAP fixes to apply. It never
+ * writes or runs shell — application goes through the existing remediate_rule
+ * agent path (oscap --remediate for that rule). Dry-run by default; pass
+ * { apply: true } to dispatch. Body: { apply?, max_rules? }.
+ */
+router.post("/ai-remediate/:hostId", authenticateToken, async (req, res) => {
+	try {
+		const { hostId } = req.params;
+		if (!isValidUUID(hostId)) {
+			return res.status(400).json({ error: "Invalid host ID format" });
+		}
+		const apply = req.body?.apply === true;
+		const maxRules = Math.min(
+			Math.max(parseInt(req.body?.max_rules, 10) || 5, 1),
+			20,
+		);
+
+		const host = await prisma.hosts.findUnique({ where: { id: hostId } });
+		if (!host) {
+			return res.status(404).json({ error: "Host not found" });
+		}
+		if (apply && !agentWs.isConnected(host.api_id)) {
+			return res.status(400).json({ error: "Host is not connected" });
+		}
+
+		const settings = await prisma.settings.findFirst();
+		if (!settings?.ai_enabled) {
+			return res.status(400).json({ error: "AI assistant is not enabled" });
+		}
+
+		// Latest completed scan per profile type for this host.
+		const scans = await prisma.compliance_scans.findMany({
+			where: { host_id: hostId, status: "completed" },
+			orderBy: { started_at: "desc" },
+			select: { id: true, profile_id: true },
+		});
+		const latestByProfile = new Map();
+		for (const s of scans) {
+			if (!latestByProfile.has(s.profile_id)) {
+				latestByProfile.set(s.profile_id, s.id);
+			}
+		}
+		const scanIds = [...latestByProfile.values()];
+		if (scanIds.length === 0) {
+			return res
+				.status(400)
+				.json({ error: "No completed compliance scan for this host" });
+		}
+
+		const fails = await prisma.compliance_results.findMany({
+			where: { scan_id: { in: scanIds }, status: "fail" },
+			select: {
+				rule_id: true,
+				remediation: true,
+				compliance_rules: { select: { title: true, severity: true } },
+			},
+		});
+		const rules = fails.map((f) => ({
+			rule_id: f.rule_id,
+			title: f.compliance_rules?.title || f.rule_id,
+			severity: f.compliance_rules?.severity || "unknown",
+			remediation: f.remediation || "",
+		}));
+		if (rules.length === 0) {
+			return res.json({
+				host: host.friendly_name || host.hostname,
+				total_failed: 0,
+				plan: [],
+				would_apply: [],
+				applied: [],
+			});
+		}
+
+		const triage = await triageRemediation(settings, host, rules);
+		const byId = new Map(rules.map((r) => [r.rule_id, r]));
+		const plan = triage.decisions.map((d) => ({
+			rule_id: d.rule_id,
+			title: byId.get(d.rule_id)?.title,
+			severity: byId.get(d.rule_id)?.severity,
+			decision: d.decision,
+			reason: d.reason,
+		}));
+		const toApply = plan
+			.filter((p) => p.decision === "remediate")
+			.slice(0, maxRules);
+
+		const applied = [];
+		if (apply) {
+			for (const p of toApply) {
+				const ok = agentWs.pushRemediateRule(host.api_id, p.rule_id);
+				applied.push({ rule_id: p.rule_id, triggered: ok });
+				// Space them out; the agent runs oscap per rule sequentially.
+				await new Promise((r) => setTimeout(r, 500));
+			}
+			logAuditEvent({
+				event: AUDIT_EVENTS.COMPLIANCE_SCAN_TRIGGERED,
+				userId: req.user?.id ? String(req.user.id) : null,
+				username: req.user?.username || null,
+				ipAddress: req.ip,
+				userAgent: req.get("user-agent"),
+				details: {
+					hostId,
+					mode: "ai-remediate",
+					rules: applied.map((a) => a.rule_id),
+				},
+			}).catch(() => {});
+		}
+
+		res.json({
+			host: host.friendly_name || host.hostname,
+			total_failed: rules.length,
+			triage_source: triage.source,
+			plan,
+			would_apply: toApply.map((p) => p.rule_id),
+			applied,
+			applied_count: applied.length,
+		});
+	} catch (error) {
+		logger.error("[Compliance] AI remediate error:", error);
+		res.status(500).json({ error: "Failed to run AI remediation" });
 	}
 });
 

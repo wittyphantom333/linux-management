@@ -79,6 +79,17 @@ export const complianceAPI = {
 	remediateRule: (hostId, ruleId) =>
 		api.post(`/compliance/remediate/${hostId}`, { rule_id: ruleId }),
 
+	// AI-assisted remediation (Tier 2): triage then optionally apply. The AI
+	// call can take a while, so use a long timeout.
+	aiRemediate: (hostId, { apply = false, max_rules } = {}) =>
+		api
+			.post(
+				`/compliance/ai-remediate/${hostId}`,
+				{ apply, max_rules },
+				{ timeout: 120000 },
+			)
+			.then((res) => res.data),
+
 	// Get currently running/active scans
 	getActiveScans: () => api.get("/compliance/scans/active"),
 

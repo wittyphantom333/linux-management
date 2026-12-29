@@ -9,6 +9,8 @@ import {
 	ShieldAlert,
 	ShieldCheck,
 	ShieldX,
+	Sparkles,
+	X,
 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -52,6 +54,41 @@ const HostComplianceDetail = ({ hostId }) => {
 	const [status_filter, set_status_filter] = useState("");
 	const [severity_filter, set_severity_filter] = useState("");
 	const [page, set_page] = useState(0);
+
+	// AI-assisted remediation (Tier 2): plan preview -> apply
+	const [ai_open, set_ai_open] = useState(false);
+	const [ai_loading, set_ai_loading] = useState(false);
+	const [ai_applying, set_ai_applying] = useState(false);
+	const [ai_plan, set_ai_plan] = useState(null);
+	const [ai_error, set_ai_error] = useState(null);
+
+	const run_ai_triage = async () => {
+		set_ai_open(true);
+		set_ai_loading(true);
+		set_ai_error(null);
+		set_ai_plan(null);
+		try {
+			const data = await complianceAPI.aiRemediate(hostId, { apply: false });
+			set_ai_plan(data);
+		} catch (e) {
+			set_ai_error(e.response?.data?.error || e.message || "AI triage failed");
+		} finally {
+			set_ai_loading(false);
+		}
+	};
+
+	const apply_ai_remediation = async () => {
+		set_ai_applying(true);
+		set_ai_error(null);
+		try {
+			const data = await complianceAPI.aiRemediate(hostId, { apply: true });
+			set_ai_plan(data);
+		} catch (e) {
+			set_ai_error(e.response?.data?.error || e.message || "Apply failed");
+		} finally {
+			set_ai_applying(false);
+		}
+	};
 
 	const { data: latest_scan, isLoading: scan_loading } = useQuery({
 		queryKey: ["compliance-latest", hostId],
@@ -232,6 +269,24 @@ const HostComplianceDetail = ({ hostId }) => {
 						</div>
 					</div>
 				</div>
+			</div>
+
+			{/* AI-assisted remediation action */}
+			<div className="flex items-center justify-end -mt-2">
+				<button
+					type="button"
+					onClick={run_ai_triage}
+					disabled={failed === 0}
+					title={
+						failed === 0
+							? "No failed rules to remediate"
+							: "Ask the AI which failed rules are safe to auto-fix, then apply"
+					}
+					className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-primary-600 text-white hover:bg-primary-700 disabled:opacity-40 disabled:cursor-not-allowed"
+				>
+					<Sparkles className="h-4 w-4" />
+					AI Remediate
+				</button>
 			</div>
 
 			{/* Rule results - card and table match /hosts and /docker */}
@@ -439,6 +494,119 @@ const HostComplianceDetail = ({ hostId }) => {
 					</>
 				)}
 			</div>
+
+			{ai_open && (
+				<div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+					<button
+						type="button"
+						aria-label="Close"
+						className="fixed inset-0 bg-black/40 cursor-default"
+						onClick={() => !ai_applying && set_ai_open(false)}
+					/>
+					<div className="relative bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full max-h-[85vh] overflow-auto p-4">
+						<div className="flex items-center justify-between mb-3">
+							<h3 className="text-base font-semibold text-secondary-900 dark:text-white inline-flex items-center gap-2">
+								<Sparkles className="h-4 w-4 text-primary-600" />
+								AI Remediation
+							</h3>
+							<button
+								type="button"
+								onClick={() => !ai_applying && set_ai_open(false)}
+								className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-500"
+							>
+								<X className="h-4 w-4" />
+							</button>
+						</div>
+
+						{ai_loading ? (
+							<div className="flex items-center justify-center py-10 gap-2 text-secondary-500">
+								<RefreshCw className="h-5 w-5 animate-spin" />
+								Analyzing failed rules…
+							</div>
+						) : ai_error ? (
+							<p className="text-sm text-red-600 dark:text-red-400">
+								{ai_error}
+							</p>
+						) : ai_plan ? (
+							<>
+								<p className="text-xs text-secondary-500 dark:text-secondary-400 mb-2">
+									{ai_plan.total_failed} failed rule(s); the AI picks which
+									stored OpenSCAP fixes are safe to apply now.
+									{ai_plan.triage_source && ai_plan.triage_source !== "ai" && (
+										<span className="text-amber-600">
+											{" "}
+											(triage: {ai_plan.triage_source} — nothing will be
+											auto-applied)
+										</span>
+									)}
+								</p>
+
+								{Array.isArray(ai_plan.applied) &&
+								ai_plan.applied.length > 0 ? (
+									<div className="text-sm text-green-700 dark:text-green-400 mb-2">
+										Applied {ai_plan.applied_count} fix(es). Re-run the scan to
+										confirm.
+									</div>
+								) : null}
+
+								<ul className="space-y-1 max-h-[50vh] overflow-auto mb-3">
+									{(ai_plan.plan || []).map((p) => (
+										<li
+											key={p.rule_id}
+											className="text-sm border-b border-secondary-100 dark:border-secondary-700 py-1"
+										>
+											<span
+												className={`inline-block px-1.5 py-0.5 rounded text-xs font-medium mr-2 ${
+													p.decision === "remediate"
+														? "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
+														: "bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-secondary-400"
+												}`}
+											>
+												{p.decision}
+											</span>
+											<span className="font-medium text-secondary-800 dark:text-secondary-200">
+												{p.title}
+											</span>
+											{p.reason && (
+												<span className="block text-xs text-secondary-500 dark:text-secondary-400 ml-1">
+													{p.reason}
+												</span>
+											)}
+										</li>
+									))}
+								</ul>
+
+								{(!ai_plan.applied || ai_plan.applied.length === 0) && (
+									<div className="flex justify-end gap-2">
+										<button
+											type="button"
+											onClick={() => set_ai_open(false)}
+											className="px-3 py-1.5 rounded-lg text-sm text-secondary-600 dark:text-secondary-300 hover:bg-secondary-100 dark:hover:bg-secondary-700"
+										>
+											Cancel
+										</button>
+										<button
+											type="button"
+											onClick={apply_ai_remediation}
+											disabled={
+												ai_applying ||
+												!ai_plan.would_apply ||
+												ai_plan.would_apply.length === 0
+											}
+											className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-primary-600 text-white hover:bg-primary-700 disabled:opacity-40 disabled:cursor-not-allowed"
+										>
+											{ai_applying && (
+												<RefreshCw className="h-4 w-4 animate-spin" />
+											)}
+											Apply {ai_plan.would_apply?.length || 0} fix(es)
+										</button>
+									</div>
+								)}
+							</>
+						) : null}
+					</div>
+				</div>
+			)}
 		</div>
 	);
 };

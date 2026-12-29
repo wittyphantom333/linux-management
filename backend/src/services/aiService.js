@@ -548,11 +548,102 @@ async function getAssistance(
 	});
 }
 
+/**
+ * Extract the first JSON array from a model reply (handles code fences / prose).
+ * Returns parsed array or null.
+ */
+function extractJsonArray(text) {
+	if (!text) return null;
+	const start = text.indexOf("[");
+	const end = text.lastIndexOf("]");
+	if (start === -1 || end === -1 || end <= start) return null;
+	try {
+		return JSON.parse(text.slice(start, end + 1));
+	} catch (_e) {
+		return null;
+	}
+}
+
+/**
+ * AI triage for compliance remediation (Tier 2: AI decides WHICH stored,
+ * deterministic OpenSCAP fixes to apply — it never writes shell). Given the
+ * host's failed rules and their server-supplied fix scripts, ask the model to
+ * pick the ones that are safe to auto-remediate now, and to skip anything risky
+ * (service-breaking, network/SSH/firewall changes, reboots, package removal).
+ *
+ * Returns { decisions: [{rule_id, decision, reason}], source } where every
+ * rule_id is guaranteed to be in the input set (hallucinated ids are dropped).
+ * On any AI/parse failure it returns an empty decision list (=> remediate
+ * nothing), which is the safe default.
+ */
+async function triageRemediation(settings, host, rules) {
+	const input = (rules || []).slice(0, 40).map((r) => ({
+		rule_id: r.rule_id,
+		title: (r.title || "").slice(0, 140),
+		severity: r.severity || "unknown",
+		fix: (r.remediation || "").slice(0, 600),
+	}));
+	const validIds = new Set(input.map((r) => r.rule_id));
+
+	const prompt = `You are triaging CIS compliance failures on a server. Each rule below already has a fix script that the server will run automatically; you are deciding which fixes are SAFE to apply now.
+
+Host: ${(host && (host.friendly_name || host.hostname)) || "unknown"}
+
+Rules (JSON): ${JSON.stringify(input)}
+
+Guidelines:
+- Choose rules whose fix is safe, reversible config hardening.
+- SKIP (choose "skip") any rule whose fix could break a running service, require a reboot, change networking/firewall, alter SSH/login or auth, change partitions/mounts, or remove packages. Those need a human.
+- Only use rule_id values from the list above. Never invent an id.
+
+Respond with STRICT JSON only — an array; no prose, no code fences:
+[{"rule_id":"<id>","decision":"remediate"|"skip","reason":"<short why>"}]`;
+
+	let raw;
+	try {
+		raw = await callAI(settings, prompt, { type: "assistant" });
+	} catch (error) {
+		logger.debug("AI remediation triage failed:", error.message);
+		return { decisions: [], source: "ai-error" };
+	}
+
+	const parsed = extractJsonArray(raw);
+	if (!Array.isArray(parsed)) {
+		return { decisions: [], source: "ai-unparseable" };
+	}
+
+	const seen = new Set();
+	const decisions = [];
+	for (const d of parsed) {
+		if (!d || typeof d !== "object") continue;
+		const rule_id = String(d.rule_id || "");
+		if (!validIds.has(rule_id) || seen.has(rule_id)) continue; // drop hallucinated/dupes
+		seen.add(rule_id);
+		decisions.push({
+			rule_id,
+			decision: d.decision === "remediate" ? "remediate" : "skip",
+			reason: d.reason ? String(d.reason).slice(0, 200) : "",
+		});
+	}
+	// Rules the model didn't mention default to skip (safe).
+	for (const r of input) {
+		if (!seen.has(r.rule_id)) {
+			decisions.push({
+				rule_id: r.rule_id,
+				decision: "skip",
+				reason: "not selected by triage",
+			});
+		}
+	}
+	return { decisions, source: "ai" };
+}
+
 module.exports = {
 	getProviders,
 	providerRequiresApiKey,
 	callAI,
 	getCompletion,
 	getAssistance,
+	triageRemediation,
 	PROVIDERS,
 };
