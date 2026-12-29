@@ -27,6 +27,34 @@ function formatBytes(bytes) {
 	return `${value.toFixed(1)} ${units[exponent]}`;
 }
 
+// "Docker available but not monitored": hosts with docker activity in their
+// agent logs whose docker monitoring toggle is off. There is no per-host
+// "docker installed" column, so this is a log heuristic. The query is ~2.5s, so
+// cache it for 10 minutes — a dashboard card doesn't need real-time here.
+let _dockerUnmonitoredCache = { at: 0, value: 0 };
+async function getDockerUnmonitoredCount() {
+	const TTL = 10 * 60 * 1000;
+	if (Date.now() - _dockerUnmonitoredCache.at < TTL) {
+		return _dockerUnmonitoredCache.value;
+	}
+	try {
+		const rows = await prisma.$queryRaw`
+			SELECT count(DISTINCT l.host_id)::int AS count
+			FROM agent_logs l
+			JOIN hosts h ON h.id = l.host_id
+			WHERE h.docker_enabled = false
+			  AND l.message ILIKE '%docker%'
+			  AND l.received_at > now() - interval '3 days'
+		`;
+		const value = Number(rows?.[0]?.count || 0);
+		_dockerUnmonitoredCache = { at: Date.now(), value };
+		return value;
+	} catch (e) {
+		logger.warn("docker-unmonitored count failed:", e.message);
+		return _dockerUnmonitoredCache.value;
+	}
+}
+
 // Get dashboard statistics
 router.get(
 	"/stats",
@@ -59,6 +87,10 @@ router.get(
 				totalRepos,
 				osDistribution,
 				updateTrends,
+				hostsPatchDisabled,
+				hostsComplianceNotSetup,
+				hostsComplianceOnDemand,
+				runningScans,
 			] = await Promise.all([
 				// Total hosts count (all hosts regardless of status)
 				prisma.hosts.count(),
@@ -158,6 +190,22 @@ router.get(
 						security_count: true,
 					},
 				}),
+
+				// Fleet-gap counts (surfaced as dashboard cards)
+				prisma.hosts.count({ where: { patchmanagement_enabled: false } }),
+				prisma.hosts.count({ where: { compliance_enabled: false } }),
+				prisma.hosts.count({
+					where: {
+						compliance_enabled: true,
+						compliance_on_demand_only: true,
+					},
+				}),
+
+				// Currently running compliance scans (age computed below in JS)
+				prisma.compliance_scans.findMany({
+					where: { status: "running" },
+					select: { id: true, host_id: true, started_at: true },
+				}),
 			]);
 
 			// Format OS distribution for pie chart
@@ -183,6 +231,21 @@ router.get(
 				{ name: "Regular", count: regularUpdates },
 			];
 
+			// Long-running compliance scans: started more than 30 min ago.
+			// Prisma returns started_at as a UTC Date (the raw column is naive
+			// UTC), so Date arithmetic here is correct — do NOT compute age in
+			// SQL (`now() - started_at` looks negative because the column is UTC
+			// and the DB session clock is local).
+			const LONG_RUNNING_SCAN_MINUTES = 30;
+			const longRunningScans = runningScans.filter(
+				(s) =>
+					s.started_at &&
+					now.getTime() - new Date(s.started_at).getTime() >
+						LONG_RUNNING_SCAN_MINUTES * 60 * 1000,
+			).length;
+
+			const hostsDockerUnmonitored = await getDockerUnmonitoredCount();
+
 			res.json({
 				cards: {
 					totalHosts,
@@ -196,6 +259,13 @@ router.get(
 					totalHostGroups,
 					totalUsers,
 					totalRepos,
+					// Fleet-gap cards
+					hostsPatchDisabled,
+					hostsComplianceNotSetup,
+					hostsComplianceOnDemand,
+					hostsDockerUnmonitored,
+					complianceRunningScans: runningScans.length,
+					complianceLongRunningScans: longRunningScans,
 				},
 				charts: {
 					osDistribution: osDistributionFormatted,

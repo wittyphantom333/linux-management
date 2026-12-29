@@ -705,6 +705,8 @@ const Dashboard = () => {
 				"totalRepos",
 				"complianceStats",
 				"quickStats",
+				"fleetGaps",
+				"complianceRunningScans",
 			].includes(cardId)
 		) {
 			return "stats";
@@ -812,6 +814,103 @@ const Dashboard = () => {
 						</div>
 					</button>
 				);
+			case "fleetGaps": {
+				const gaps = [
+					{
+						label: "Patching off",
+						value: stats.cards.hostsPatchDisabled,
+						colour: "text-orange-600",
+					},
+					{
+						label: "Compliance not set up",
+						value: stats.cards.hostsComplianceNotSetup,
+						colour: "text-red-600",
+					},
+					{
+						label: "Compliance on-demand",
+						value: stats.cards.hostsComplianceOnDemand,
+						colour: "text-amber-600",
+					},
+					{
+						label: "Docker unmonitored",
+						value: stats.cards.hostsDockerUnmonitored,
+						colour: "text-blue-600",
+					},
+				];
+				return (
+					<button
+						type="button"
+						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+						onClick={() => navigate("/hosts")}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" || e.key === " ") {
+								e.preventDefault();
+								navigate("/hosts");
+							}
+						}}
+					>
+						<div className="flex items-center mb-1">
+							<AlertTriangle className="h-5 w-5 text-orange-600 mr-2 flex-shrink-0" />
+							<p className="text-sm text-secondary-500 dark:text-white">
+								Fleet Gaps
+							</p>
+						</div>
+						<div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
+							{gaps.map((g) => (
+								<div
+									key={g.label}
+									className="flex items-baseline justify-between gap-1"
+								>
+									<span className="text-xs text-secondary-500 dark:text-secondary-300 truncate">
+										{g.label}
+									</span>
+									<span className={`text-sm font-semibold ${g.colour}`}>
+										{g.value}
+									</span>
+								</div>
+							))}
+						</div>
+					</button>
+				);
+			}
+			case "complianceRunningScans": {
+				const running = stats.cards.complianceRunningScans ?? 0;
+				const longRunning = stats.cards.complianceLongRunningScans ?? 0;
+				return (
+					<button
+						type="button"
+						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+						onClick={() => navigate("/compliance")}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" || e.key === " ") {
+								e.preventDefault();
+								navigate("/compliance");
+							}
+						}}
+					>
+						<div className="flex items-center">
+							<div className="flex-shrink-0">
+								<RefreshCw
+									className={`h-5 w-5 mr-2 ${longRunning > 0 ? "text-red-600 animate-spin" : "text-blue-600"}`}
+								/>
+							</div>
+							<div className="w-0 flex-1">
+								<p className="text-sm text-secondary-500 dark:text-white">
+									Scans Running
+								</p>
+								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
+									{running}
+									{longRunning > 0 && (
+										<span className="ml-2 text-xs font-medium text-red-600">
+											{longRunning} long-running
+										</span>
+									)}
+								</p>
+							</div>
+						</div>
+					</button>
+				);
+			}
 			case "totalHosts":
 				return (
 					<button

@@ -136,6 +136,20 @@ const DEFAULT_CARD_LAYOUT = [
 		enabled: true,
 		col_span: 1,
 	},
+	{
+		cardId: "fleetGaps",
+		requiredPermission: "can_view_hosts",
+		order: 26,
+		enabled: true,
+		col_span: 2,
+	},
+	{
+		cardId: "complianceRunningScans",
+		requiredPermission: "can_view_hosts",
+		order: 27,
+		enabled: true,
+		col_span: 1,
+	},
 
 	// ── Charts row (4 columns) ──────────────────────────────────────────
 	{
@@ -473,6 +487,11 @@ const CARD_METADATA = {
 	totalRepos: { title: "Repositories", icon: "GitBranch" },
 	totalUsers: { title: "Users", icon: "Users" },
 	complianceStats: { title: "Compliance", icon: "Shield" },
+	fleetGaps: { title: "Fleet Gaps", icon: "AlertTriangle" },
+	complianceRunningScans: {
+		title: "Compliance Scans Running",
+		icon: "RefreshCw",
+	},
 	quickStats: { title: "Quick Stats", icon: "TrendingUp" },
 	osDistribution: { title: "OS Distribution", icon: "BarChart3" },
 	osDistributionBar: { title: "OS Distribution (Bar)", icon: "BarChart3" },
