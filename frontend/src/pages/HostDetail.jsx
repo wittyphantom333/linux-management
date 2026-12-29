@@ -54,6 +54,7 @@ import AgentQueueTab from "./hostdetail/AgentQueueTab";
 import CredentialsModal from "./hostdetail/CredentialsModal";
 import DeleteConfirmationModal from "./hostdetail/DeleteConfirmationModal";
 import PatchResultsTab from "./hostdetail/PatchResultsTab";
+import VmTab from "./hostdetail/VmTab";
 
 /**
  * Format a memory size (in GiB from the agent) for display.
@@ -269,6 +270,15 @@ const HostDetail = () => {
 			setActiveTab(requestedTab);
 		}
 	}, [location.state?.tab]);
+
+	// When navigating to a different host, default back to the Host Info tab
+	// (unless a specific tab was explicitly requested via navigation state)
+	useEffect(() => {
+		// Reset to Host Info when the host changes (hostId triggers re-run)
+		if (hostId && !location.state?.tab) {
+			setActiveTab("host");
+		}
+	}, [hostId, location.state?.tab]);
 
 	// Auto-show credentials modal for new/pending hosts (skip if just arrived from Add Host wizard)
 	useEffect(() => {
@@ -2435,6 +2445,19 @@ const HostDetail = () => {
 								Docker
 							</button>
 						)}
+						{integrationsData?.data?.integrations?.vms && (
+							<button
+								type="button"
+								onClick={() => handleTabChange("vms")}
+								className={`px-4 py-2 text-sm font-medium ${
+									activeTab === "vms"
+										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
+										: "text-secondary-500 dark:text-secondary-400 hover:text-secondary-700 dark:hover:text-secondary-300"
+								}`}
+							>
+								Virtual Machines
+							</button>
+						)}
 						{integrationsData?.data?.integrations?.compliance && (
 							<button
 								type="button"
@@ -3558,6 +3581,65 @@ const HostDetail = () => {
 											)}
 										</div>
 
+										{/* Virtual Machines Integration */}
+										<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
+											<div className="flex items-start justify-between gap-4">
+												<div className="flex-1">
+													<div className="flex items-center gap-3 mb-2">
+														<Server className="h-5 w-5 text-primary-600 dark:text-primary-400" />
+														<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
+															Virtual Machines
+														</h4>
+														{integrationsData?.data?.integrations?.vms ? (
+															<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+																Enabled
+															</span>
+														) : (
+															<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-400">
+																Disabled
+															</span>
+														)}
+													</div>
+													<p className="text-xs text-secondary-600 dark:text-secondary-300">
+														Show a Virtual Machines tab on this host listing
+														Hyper-V / VirtFusion VMs hosted here. Collected
+														server-side — no agent connection required.
+													</p>
+												</div>
+												<div className="flex-shrink-0">
+													<button
+														type="button"
+														onClick={() =>
+															toggleIntegrationMutation.mutate({
+																integrationName: "vms",
+																enabled:
+																	!integrationsData?.data?.integrations?.vms,
+															})
+														}
+														disabled={toggleIntegrationMutation.isPending}
+														className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
+															integrationsData?.data?.integrations?.vms
+																? "bg-primary-600 dark:bg-primary-500"
+																: "bg-secondary-200 dark:bg-secondary-600"
+														} ${toggleIntegrationMutation.isPending ? "opacity-50 cursor-not-allowed" : ""}`}
+													>
+														<span
+															className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
+																integrationsData?.data?.integrations?.vms
+																	? "translate-x-5"
+																	: "translate-x-1"
+															}`}
+														/>
+													</button>
+												</div>
+											</div>
+											{toggleIntegrationMutation.isPending && (
+												<p className="text-xs text-secondary-600 dark:text-secondary-400 mt-2">
+													Updating integration...
+												</p>
+											)}
+										</div>
+
 										{/* Compliance Integration */}
 										<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
 											<div className="flex items-start justify-between gap-4">
@@ -4180,6 +4262,7 @@ const HostDetail = () => {
 						)}
 
 						{/* Docker Tab */}
+						{activeTab === "vms" && <VmTab hostIp={host?.ip} />}
 						{activeTab === "docker" && (
 							<div className="space-y-4">
 								{isLoadingDocker ? (

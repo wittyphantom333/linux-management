@@ -3462,6 +3462,13 @@ router.get(
 
 			// Check if agent is connected
 			const connected = isConnected(host.api_id);
+			const _vmRow =
+				await prisma.$queryRaw`SELECT vm_inventory_enabled FROM hosts WHERE id = ${hostId}`;
+			const vmsEnabled = !!(
+				_vmRow &&
+				_vmRow[0] &&
+				_vmRow[0].vm_inventory_enabled
+			);
 
 			// Get integration states from database (persisted) with cache fallback
 			// Database is source of truth, cache is used for quick WebSocket lookups
@@ -3472,6 +3479,7 @@ router.get(
 			}
 			const integrations = {
 				docker: host.docker_enabled ?? cachedState.docker ?? false,
+				vms: vmsEnabled,
 				compliance: host.compliance_enabled ?? cachedState.compliance ?? false,
 				configmanagement:
 					host.configmanagement_enabled ??
@@ -3648,6 +3656,7 @@ router.post(
 				"compliance",
 				"configmanagement",
 				"patchmanagement",
+				"vms",
 			];
 			if (!validIntegrations.includes(integrationName)) {
 				return res.status(400).json({
@@ -3671,6 +3680,24 @@ router.post(
 
 			if (!host) {
 				return res.status(404).json({ error: "Host not found" });
+			}
+
+			// Virtual Machines is a server-side integration (no agent) — persist flag only
+			if (integrationName === "vms") {
+				await prisma.$executeRaw`UPDATE hosts SET vm_inventory_enabled = ${enabled} WHERE id = ${hostId}`;
+				return res.json({
+					success: true,
+					message: `Integration vms ${enabled ? "enabled" : "disabled"} successfully`,
+					data: {
+						integration: "vms",
+						enabled,
+						host: {
+							id: host.id,
+							friendlyName: host.friendly_name,
+							apiId: host.api_id,
+						},
+					},
+				});
 			}
 
 			// Check if agent is connected

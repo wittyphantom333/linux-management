@@ -297,15 +297,6 @@ const Layout = ({ children }) => {
 				beta: false,
 			});
 
-			if (canViewReports()) {
-				integrationsItems.push({
-					name: "Docker",
-					href: "/docker",
-					icon: Container,
-					beta: false,
-				});
-			}
-
 			integrationsItems.push({
 				name: "Config Mgmt",
 				href: "/config-management",
@@ -319,6 +310,21 @@ const Layout = ({ children }) => {
 				icon: Shield,
 				beta: false,
 			});
+
+			if (canViewReports()) {
+				integrationsItems.push({
+					name: "Docker",
+					href: "/docker",
+					icon: Container,
+					beta: false,
+				});
+				integrationsItems.push({
+					name: "Virtual Machines",
+					href: "/vms",
+					icon: Server,
+					beta: false,
+				});
+			}
 
 			if (integrationsItems.length > 0) {
 				nav.push({
@@ -392,6 +398,7 @@ const Layout = ({ children }) => {
 			return "Repositories";
 		if (path === "/services") return "Services";
 		if (path === "/docker") return "Docker";
+		if (path === "/vms") return "Virtual Machines";
 		if (path === "/pro-action") return "Pro-Action";
 		if (path === "/automation") return "Automation";
 		if (path === "/compliance" || path.startsWith("/compliance/"))

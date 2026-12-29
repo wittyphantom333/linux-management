@@ -28,6 +28,7 @@ const AuditLog = lazy(() => import("./pages/AuditLog"));
 const Repositories = lazy(() => import("./pages/Repositories"));
 const RepositoryDetail = lazy(() => import("./pages/RepositoryDetail"));
 const Docker = lazy(() => import("./pages/Docker"));
+const VirtualMachines = lazy(() => import("./pages/VirtualMachines"));
 const Compliance = lazy(() => import("./pages/Compliance"));
 const ComplianceHostDetail = lazy(
 	() => import("./pages/compliance/HostDetail"),
@@ -136,6 +137,16 @@ function AppRoutes() {
 	return (
 		<Suspense fallback={<LoadingFallback />}>
 			<Routes>
+				<Route
+					path="/vms"
+					element={
+						<ProtectedRoute requirePermission="can_view_reports">
+							<Layout>
+								<VirtualMachines />
+							</Layout>
+						</ProtectedRoute>
+					}
+				/>
 				<Route
 					path="/"
 					element={
