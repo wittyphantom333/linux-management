@@ -144,6 +144,7 @@ export const dashboardAPI = {
 	},
 	getRecentUsers: () => api.get("/dashboard/recent-users"),
 	getRecentCollection: () => api.get("/dashboard/recent-collection"),
+	getFleetGaps: () => api.get("/dashboard/fleet-gaps"),
 	triggerSystemStatistics: () =>
 		api.post("/automation/trigger/system-statistics"),
 };

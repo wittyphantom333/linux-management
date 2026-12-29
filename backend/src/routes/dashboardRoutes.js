@@ -33,9 +33,9 @@ function formatBytes(bytes) {
 // must NOT block /stats (that would push the endpoint past the 10s client
 // timeout), so we return the cached value immediately and refresh it in the
 // background when stale.
-let _dockerUnmonitoredCache = { at: 0, value: 0 };
+let _dockerUnmonitoredCache = { at: 0, value: [] };
 let _dockerUnmonitoredRefreshing = false;
-function getDockerUnmonitoredCount() {
+function getDockerUnmonitoredList() {
 	const TTL = 10 * 60 * 1000;
 	if (
 		Date.now() - _dockerUnmonitoredCache.at > TTL &&
@@ -43,20 +43,21 @@ function getDockerUnmonitoredCount() {
 	) {
 		_dockerUnmonitoredRefreshing = true;
 		prisma.$queryRaw`
-				SELECT count(DISTINCT l.host_id)::int AS count
+				SELECT DISTINCT h.id, COALESCE(h.friendly_name, h.hostname) AS name
 				FROM agent_logs l
 				JOIN hosts h ON h.id = l.host_id
 				WHERE h.docker_enabled = false
 				  AND l.message ILIKE '%docker%'
 				  AND l.received_at > now() - interval '3 days'
+				ORDER BY name
 			`
 			.then((rows) => {
 				_dockerUnmonitoredCache = {
 					at: Date.now(),
-					value: Number(rows?.[0]?.count || 0),
+					value: rows.map((r) => ({ id: r.id, name: r.name })),
 				};
 			})
-			.catch((e) => logger.warn("docker-unmonitored count failed:", e.message))
+			.catch((e) => logger.warn("docker-unmonitored list failed:", e.message))
 			.finally(() => {
 				_dockerUnmonitoredRefreshing = false;
 			});
@@ -253,7 +254,7 @@ router.get(
 						LONG_RUNNING_SCAN_MINUTES * 60 * 1000,
 			).length;
 
-			const hostsDockerUnmonitored = await getDockerUnmonitoredCount();
+			const hostsDockerUnmonitored = getDockerUnmonitoredList().length;
 
 			res.json({
 				cards: {
@@ -287,6 +288,51 @@ router.get(
 		} catch (error) {
 			logger.error("Error fetching dashboard stats:", error);
 			res.status(500).json({ error: "Failed to fetch dashboard statistics" });
+		}
+	},
+);
+
+// Fleet-gap host lists, so the dashboard "Fleet Gaps" card can show WHICH hosts
+// are behind each count (not just the number).
+router.get(
+	"/fleet-gaps",
+	authenticateToken,
+	requireViewHosts,
+	async (_req, res) => {
+		try {
+			const nameSel = { id: true, friendly_name: true, hostname: true };
+			const pick = (rows) =>
+				rows.map((h) => ({ id: h.id, name: h.friendly_name || h.hostname }));
+			const [patchDisabled, complianceNotSetup, complianceOnDemand] =
+				await Promise.all([
+					prisma.hosts.findMany({
+						where: { patchmanagement_enabled: false },
+						select: nameSel,
+						orderBy: { friendly_name: "asc" },
+					}),
+					prisma.hosts.findMany({
+						where: { compliance_enabled: false },
+						select: nameSel,
+						orderBy: { friendly_name: "asc" },
+					}),
+					prisma.hosts.findMany({
+						where: {
+							compliance_enabled: true,
+							compliance_on_demand_only: true,
+						},
+						select: nameSel,
+						orderBy: { friendly_name: "asc" },
+					}),
+				]);
+			res.json({
+				patchDisabled: pick(patchDisabled),
+				complianceNotSetup: pick(complianceNotSetup),
+				complianceOnDemand: pick(complianceOnDemand),
+				dockerUnmonitored: getDockerUnmonitoredList(),
+			});
+		} catch (error) {
+			logger.error("Error fetching fleet gaps:", error);
+			res.status(500).json({ error: "Failed to fetch fleet gaps" });
 		}
 	},
 );

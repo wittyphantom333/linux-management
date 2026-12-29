@@ -48,7 +48,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Bar, Doughnut, Line, Pie } from "react-chartjs-2";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
 	ActiveBenchmarkScans,
 	COMPLIANCE_WIDGET_CARD_IDS,
@@ -203,6 +203,8 @@ const Dashboard = () => {
 	const [packageTrendsHost, setPackageTrendsHost] = useState("all"); // host filter
 	const [systemStatsJobId, setSystemStatsJobId] = useState(null); // Track job ID for system statistics
 	const [isTriggeringJob, setIsTriggeringJob] = useState(false);
+	// Fleet Gaps drill-down: which gap key is open in the modal (null = closed)
+	const [gapModal, setGapModal] = useState(null);
 	const [isMobile, setIsMobile] = useState(window.innerWidth < 640);
 	const [active_drag_id, set_active_drag_id] = useState(null);
 	const [over_id, set_over_id] = useState(null);
@@ -413,6 +415,14 @@ const Dashboard = () => {
 	const { data: recentCollection } = useQuery({
 		queryKey: ["dashboardRecentCollection"],
 		queryFn: () => dashboardAPI.getRecentCollection().then((res) => res.data),
+		staleTime: 60 * 1000,
+	});
+
+	// Fleet Gaps drill-down list: only fetch when the modal is open
+	const { data: fleetGaps } = useQuery({
+		queryKey: ["dashboardFleetGaps"],
+		queryFn: () => dashboardAPI.getFleetGaps().then((res) => res.data),
+		enabled: !!gapModal,
 		staleTime: 60 * 1000,
 	});
 
@@ -815,40 +825,35 @@ const Dashboard = () => {
 					</button>
 				);
 			case "fleetGaps": {
+				// key: matches the /dashboard/fleet-gaps field names
 				const gaps = [
 					{
+						key: "patchDisabled",
 						label: "Patching off",
 						value: stats.cards.hostsPatchDisabled,
 						colour: "text-orange-600",
 					},
 					{
+						key: "complianceNotSetup",
 						label: "Compliance not set up",
 						value: stats.cards.hostsComplianceNotSetup,
 						colour: "text-red-600",
 					},
 					{
+						key: "complianceOnDemand",
 						label: "Compliance on-demand",
 						value: stats.cards.hostsComplianceOnDemand,
 						colour: "text-amber-600",
 					},
 					{
+						key: "dockerUnmonitored",
 						label: "Docker unmonitored",
 						value: stats.cards.hostsDockerUnmonitored,
 						colour: "text-blue-600",
 					},
 				];
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
-						onClick={() => navigate("/hosts")}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								navigate("/hosts");
-							}
-						}}
-					>
+					<div className="card p-3 sm:p-4 w-full text-left h-full min-h-[7rem] flex flex-col justify-center">
 						<div className="flex items-center mb-1">
 							<AlertTriangle className="h-5 w-5 text-orange-600 mr-2 flex-shrink-0" />
 							<p className="text-sm text-secondary-500 dark:text-white">
@@ -857,20 +862,26 @@ const Dashboard = () => {
 						</div>
 						<div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
 							{gaps.map((g) => (
-								<div
-									key={g.label}
-									className="flex items-baseline justify-between gap-1"
+								<button
+									key={g.key}
+									type="button"
+									disabled={!g.value}
+									onClick={() => g.value && setGapModal(g.key)}
+									title={g.value ? `Show ${g.value} host(s)` : "None"}
+									className="flex items-baseline justify-between gap-1 text-left rounded px-1 -mx-1 hover:bg-secondary-100 dark:hover:bg-secondary-700 disabled:cursor-default disabled:hover:bg-transparent"
 								>
 									<span className="text-xs text-secondary-500 dark:text-secondary-300 truncate">
 										{g.label}
 									</span>
-									<span className={`text-sm font-semibold ${g.colour}`}>
+									<span
+										className={`text-sm font-semibold ${g.colour} ${g.value ? "underline decoration-dotted" : ""}`}
+									>
 										{g.value}
 									</span>
-								</div>
+								</button>
 							))}
 						</div>
-					</button>
+					</div>
 				);
 			}
 			case "complianceRunningScans": {
@@ -2664,6 +2675,62 @@ const Dashboard = () => {
 					);
 				})()
 			)}
+
+			{gapModal &&
+				(() => {
+					const GAP_LABELS = {
+						patchDisabled: "Patching disabled",
+						complianceNotSetup: "Compliance not set up",
+						complianceOnDemand: "Compliance on-demand only",
+						dockerUnmonitored: "Docker present but unmonitored",
+					};
+					const list = fleetGaps?.[gapModal] || [];
+					return (
+						<div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+							<button
+								type="button"
+								aria-label="Close"
+								className="fixed inset-0 bg-black/40 cursor-default"
+								onClick={() => setGapModal(null)}
+							/>
+							<div className="relative bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full max-h-[80vh] overflow-auto p-4">
+								<div className="flex items-center justify-between mb-3">
+									<h3 className="text-base font-semibold text-secondary-900 dark:text-white">
+										{GAP_LABELS[gapModal] || gapModal}
+									</h3>
+									<button
+										type="button"
+										onClick={() => setGapModal(null)}
+										className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-500"
+									>
+										<X className="h-4 w-4" />
+									</button>
+								</div>
+								{!fleetGaps ? (
+									<p className="text-sm text-secondary-500">Loading…</p>
+								) : list.length === 0 ? (
+									<p className="text-sm text-secondary-500">
+										No hosts in this gap.
+									</p>
+								) : (
+									<ul className="space-y-1">
+										{list.map((h) => (
+											<li key={h.id}>
+												<Link
+													to={`/hosts/${h.id}`}
+													onClick={() => setGapModal(null)}
+													className="text-sm text-primary-600 hover:underline dark:text-primary-400"
+												>
+													{h.name}
+												</Link>
+											</li>
+										))}
+									</ul>
+								)}
+							</div>
+						</div>
+					);
+				})()}
 		</div>
 	);
 };
