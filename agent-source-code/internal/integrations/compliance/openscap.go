@@ -487,36 +487,58 @@ func (s *OpenSCAPScanner) ensureInstalledOnce() error {
 			_ = err
 		}
 
-		// Build package list - openscap-common is required for Ubuntu 24.04+
-		packages := []string{"openscap-scanner", "openscap-common"}
+		// Build package list. On Debian/Ubuntu the `oscap` binary ships in
+		// `libopenscap8`; the `openscap-scanner`/`openscap-common` names are
+		// RHEL-only and make `apt-get install` fail with "Unable to locate
+		// package" on Ubuntu, aborting the whole install before any SCAP
+		// content is fetched. Try the Debian package name first, then fall
+		// back to the RHEL names for any derivative that genuinely ships them.
+		packageCandidates := [][]string{
+			{"libopenscap8"},
+			{"openscap-scanner", "openscap-common"},
+		}
+
+		var installErr error
+		var installOutput []byte
+		installed := false
+		for _, pkgs := range packageCandidates {
+			installArgs := append([]string{"install", "-y", "-qq",
+				"-o", "Dpkg::Options::=--force-confdef",
+				"-o", "Dpkg::Options::=--force-confold"}, pkgs...)
+			installCmd := exec.CommandContext(ctx, "apt-get", installArgs...)
+			installCmd.Env = nonInteractiveEnv
+			output, err := installCmd.CombinedOutput()
+			if err == nil {
+				installed = true
+				s.logger.WithField("packages", pkgs).Info("OpenSCAP core packages installed successfully")
+				break
+			}
+			installErr = err
+			installOutput = output
+			if ctx.Err() == context.DeadlineExceeded {
+				break
+			}
+			// Try the next candidate package set
+		}
+		if !installed {
+			if ctx.Err() == context.DeadlineExceeded {
+				s.logger.Warn("OpenSCAP installation timed out after 5 minutes")
+				return fmt.Errorf("installation timed out after 5 minutes")
+			}
+			s.logger.WithError(installErr).WithField("output", string(installOutput)).Warn("Failed to install OpenSCAP core packages")
+			// Truncate output for error message
+			outputStr := string(installOutput)
+			if len(outputStr) > 500 {
+				outputStr = outputStr[:500] + "... (truncated)"
+			}
+			return fmt.Errorf("failed to install OpenSCAP: %w - %s", installErr, outputStr)
+		}
 
 		// SSG content: ssg-base + ssg-debderived provide Ubuntu content; on Debian we need ssg-debian for ssg-debian10/11/12/13-ds.xml
 		ssgPackages := []string{"ssg-debderived", "ssg-base"}
 		if s.osInfo.Name == "debian" {
 			ssgPackages = append(ssgPackages, "ssg-debian")
 		}
-
-		// Install core OpenSCAP packages first
-		installArgs := append([]string{"install", "-y", "-qq",
-			"-o", "Dpkg::Options::=--force-confdef",
-			"-o", "Dpkg::Options::=--force-confold"}, packages...)
-		installCmd := exec.CommandContext(ctx, "apt-get", installArgs...)
-		installCmd.Env = nonInteractiveEnv
-		output, err := installCmd.CombinedOutput()
-		if err != nil {
-			if ctx.Err() == context.DeadlineExceeded {
-				s.logger.Warn("OpenSCAP installation timed out after 5 minutes")
-				return fmt.Errorf("installation timed out after 5 minutes")
-			}
-			s.logger.WithError(err).WithField("output", string(output)).Warn("Failed to install OpenSCAP core packages")
-			// Truncate output for error message
-			outputStr := string(output)
-			if len(outputStr) > 500 {
-				outputStr = outputStr[:500] + "... (truncated)"
-			}
-			return fmt.Errorf("failed to install OpenSCAP: %w - %s", err, outputStr)
-		}
-		s.logger.Info("OpenSCAP core packages installed successfully")
 
 		// Try to install SSG content packages (best effort - may fail on Ubuntu 24.04+)
 		ssgArgs := append([]string{"install", "-y", "-qq",
