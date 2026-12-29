@@ -90,9 +90,19 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 	// Docker Bench is only available if Docker integration is enabled AND Docker is installed
 	dockerBenchEffectivelyAvailable := c.dockerIntegrationEnabled && c.dockerBench.IsAvailable()
 
-	// Per-host scanner toggles: default to enabled if not specified
+	// Per-host scanner toggles from the host's Integrations checkboxes.
+	// Default enabled if the caller didn't specify. (Previously hardcoded true,
+	// which ran Docker Bench even when the box was unchecked.)
 	openscapScanEnabled := true
-	dockerBenchScanEnabled := true
+	dockerBenchScanEnabled := false
+	if options != nil {
+		if options.OpenSCAPEnabled != nil {
+			openscapScanEnabled = *options.OpenSCAPEnabled
+		}
+		if options.DockerBenchEnabled != nil {
+			dockerBenchScanEnabled = *options.DockerBenchEnabled
+		}
+	}
 	windowsCISDisabled := false
 	if options != nil && options.ProfileID == "cis-windows" {
 		windowsCISDisabled = true // explicitly disable for other scans unless cis-windows profile
@@ -170,7 +180,7 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 
 	// Run Docker Bench scan if Docker integration is enabled AND Docker is available AND per-host toggle allows it
 	// Always run if docker-bench profile is specifically selected, or if running all profiles
-	runDockerBench := dockerBenchEffectivelyAvailable && dockerBenchScanEnabled && (isDockerBenchOnly || profileID == "" || profileID == "all")
+	runDockerBench := dockerBenchEffectivelyAvailable && (dockerBenchScanEnabled || isDockerBenchOnly) && (isDockerBenchOnly || profileID == "" || profileID == "all")
 	if runDockerBench {
 		c.logger.Info("Running Docker Bench for Security scan...")
 		scan, err := c.dockerBench.RunScan(ctx)

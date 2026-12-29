@@ -3,7 +3,7 @@ package pkgversion
 
 // Version represents the current version of the patchmon-agent.
 // This is a var (not const) so that -ldflags "-X ..." can override it at build time.
-var Version = "1.6.17"
+var Version = "1.6.18"
 
 // VersionBanner is a single contiguous literal ("Monux Agent v1.6.3").
 //
@@ -20,4 +20,4 @@ var Version = "1.6.17"
 // put every Windows agent into an endless update loop.
 //
 // Keep in sync with Version; both are overridden via -ldflags at release time.
-var VersionBanner = "Monux Agent v1.6.17 for package monitoring"
+var VersionBanner = "Monux Agent v1.6.18 for package monitoring"
