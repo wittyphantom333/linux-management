@@ -29,30 +29,39 @@ function formatBytes(bytes) {
 
 // "Docker available but not monitored": hosts with docker activity in their
 // agent logs whose docker monitoring toggle is off. There is no per-host
-// "docker installed" column, so this is a log heuristic. The query is ~2.5s, so
-// cache it for 10 minutes — a dashboard card doesn't need real-time here.
+// "docker installed" column, so this is a log heuristic. The query is ~2.5s and
+// must NOT block /stats (that would push the endpoint past the 10s client
+// timeout), so we return the cached value immediately and refresh it in the
+// background when stale.
 let _dockerUnmonitoredCache = { at: 0, value: 0 };
-async function getDockerUnmonitoredCount() {
+let _dockerUnmonitoredRefreshing = false;
+function getDockerUnmonitoredCount() {
 	const TTL = 10 * 60 * 1000;
-	if (Date.now() - _dockerUnmonitoredCache.at < TTL) {
-		return _dockerUnmonitoredCache.value;
+	if (
+		Date.now() - _dockerUnmonitoredCache.at > TTL &&
+		!_dockerUnmonitoredRefreshing
+	) {
+		_dockerUnmonitoredRefreshing = true;
+		prisma.$queryRaw`
+				SELECT count(DISTINCT l.host_id)::int AS count
+				FROM agent_logs l
+				JOIN hosts h ON h.id = l.host_id
+				WHERE h.docker_enabled = false
+				  AND l.message ILIKE '%docker%'
+				  AND l.received_at > now() - interval '3 days'
+			`
+			.then((rows) => {
+				_dockerUnmonitoredCache = {
+					at: Date.now(),
+					value: Number(rows?.[0]?.count || 0),
+				};
+			})
+			.catch((e) => logger.warn("docker-unmonitored count failed:", e.message))
+			.finally(() => {
+				_dockerUnmonitoredRefreshing = false;
+			});
 	}
-	try {
-		const rows = await prisma.$queryRaw`
-			SELECT count(DISTINCT l.host_id)::int AS count
-			FROM agent_logs l
-			JOIN hosts h ON h.id = l.host_id
-			WHERE h.docker_enabled = false
-			  AND l.message ILIKE '%docker%'
-			  AND l.received_at > now() - interval '3 days'
-		`;
-		const value = Number(rows?.[0]?.count || 0);
-		_dockerUnmonitoredCache = { at: Date.now(), value };
-		return value;
-	} catch (e) {
-		logger.warn("docker-unmonitored count failed:", e.message);
-		return _dockerUnmonitoredCache.value;
-	}
+	return _dockerUnmonitoredCache.value;
 }
 
 // Get dashboard statistics
