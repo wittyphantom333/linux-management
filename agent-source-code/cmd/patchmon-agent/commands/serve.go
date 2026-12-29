@@ -916,9 +916,33 @@ func remediateSingleRule(ruleID string) error {
 		"rule_id":    options.RuleID,
 	}).Info("Running single rule remediation with oscap")
 
-	_, err := complianceInteg.CollectWithOptions(ctx, options)
+	integrationData, err := complianceInteg.CollectWithOptions(ctx, options)
 	if err != nil {
 		return fmt.Errorf("remediation failed: %w", err)
+	}
+
+	// Push the post-remediation results back to the server so the UI reflects the
+	// new state immediately instead of waiting for the next scheduled scan.
+	if integrationData != nil {
+		if complianceData, ok := integrationData.Data.(*models.ComplianceData); ok && complianceData != nil && len(complianceData.Scans) > 0 {
+			systemDetector := system.New(logger)
+			hostname, _ := systemDetector.GetHostname()
+			machineID := systemDetector.GetMachineID()
+			payload := &models.CompliancePayload{
+				ComplianceData: *complianceData,
+				Hostname:       hostname,
+				MachineID:      machineID,
+				AgentVersion:   pkgversion.Version,
+			}
+			httpClient := client.New(cfgManager, logger)
+			sendCtx, sendCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			if _, sendErr := httpClient.SendComplianceData(sendCtx, payload); sendErr != nil {
+				logger.WithError(sendErr).Warn("Failed to push remediation results to server")
+			} else {
+				logger.WithField("rule_id", ruleID).Info("Remediation results pushed to server")
+			}
+			sendCancel()
+		}
 	}
 
 	logger.WithField("rule_id", ruleID).Info("Single rule remediation completed successfully")
