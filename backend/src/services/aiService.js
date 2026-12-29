@@ -515,13 +515,26 @@ async function getAssistance(
 		? "Windows host, PowerShell. Use only PowerShell commands (Get-Service, Get-Process, Get-WinEvent, Get-Content); never systemctl/journalctl/rpm/df."
 		: "Linux/Unix host, bash shell.";
 	const readExamples = isWindows
-		? "e.g. Get-Service <name>, Get-Process, Get-WinEvent -LogName System -MaxEvents 20"
-		: "e.g. ps, systemctl status, journalctl, ls, cat, df, ss, rpm -q";
+		? "Get-Service <name>, Get-Process, Get-WinEvent -LogName System -MaxEvents 20, Get-Content <path>"
+		: "ps, systemctl status <svc>, journalctl -u <svc> -n 50 --no-pager, ls, cat, df -h, du -sh, ss -tulpn, who, rpm -q / dpkg -l";
+
+	const commandRules =
+		"Reply with ONE of the following and nothing else:\n" +
+		"- exactly one line: COMMAND: <the command>, or\n" +
+		"- your final answer (only after you have enough evidence).\n" +
+		'DO NOT narrate or describe your plan — never write things like "I will check" or "let me look". If you want to run a command, emit the COMMAND line itself as your entire reply, with nothing before it. ' +
+		"One command per turn, at most 500 characters, no newlines, and nothing after the COMMAND line. " +
+		"After each command you receive its output; keep going with more COMMAND lines until you can answer, then reply with the final answer and no COMMAND line. " +
+		"Never invent output — base conclusions only on what the commands actually returned; if one errors or is empty, adapt.";
 
 	const protocol = options.agentLoop
 		? options.execMode
-			? `You are an agent. You may run any command needed to fix the problem. ${shellNote} If you need to run a command NOW, end your reply with a single line exactly: COMMAND: <the command>. One command per turn, at most 500 chars, no newlines in the command, and no other text after the COMMAND line. If you are done, answer with your final summary and NO COMMAND line.`
-			: `You are an agent. You may run READ-ONLY diagnostic commands (${readExamples}). ${shellNote} If you need to run one NOW, end your reply with a single line exactly: COMMAND: <the command>. One command per turn, at most 500 chars, no newlines in the command, and no other text after the COMMAND line. If you already know the answer or ran enough checks, answer with your final text and NO COMMAND line.`
+			? `You are an agent operating a live shell. ${shellNote}\n\n` +
+				"Establish the real current state with read-only commands first, then run whatever commands are needed to fix the problem. Do not guess at the state or change anything blind.\n\n" +
+				commandRules
+			: `You are an agent operating a live shell. ${shellNote}\n\n` +
+				`For any question about this host's real state — services, processes, logs, disk, network, packages, config, containers, users — you must observe it with read-only commands (${readExamples}) and answer from the actual command output, not prior knowledge. If the question is purely conceptual and needs no inspection of this host, answer it directly.\n\n` +
+				commandRules
 		: `${shellNote} If you suggest a shell command for the user to run, put it in a fenced code block.`;
 
 	const prompt = `${question}\n\n${protocol}`;
