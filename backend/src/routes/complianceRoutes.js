@@ -14,6 +14,23 @@ const { AUDIT_EVENTS, logAuditEvent } = require("../utils/auditLogger");
 
 const prisma = getPrismaClient();
 
+// The UI / AI plan carry compliance_rules.id (a UUID), but oscap --rule expects the
+// XCCDF rule_ref (e.g. "xccdf_org.ssgproject.content_rule_..."). Resolve UUID -> rule_ref;
+// if the input is already a rule_ref (or not found), pass it through unchanged.
+async function resolveRuleRef(ruleIdOrRef) {
+	if (!ruleIdOrRef) return ruleIdOrRef;
+	try {
+		const rr = await prisma.compliance_rules.findUnique({
+			where: { id: ruleIdOrRef },
+			select: { rule_ref: true },
+		});
+		if (rr?.rule_ref) return rr.rule_ref;
+	} catch (_e) {
+		/* fall through: treat as a raw rule_ref */
+	}
+	return ruleIdOrRef;
+}
+
 const COMPLIANCE_INSTALL_JOB_PREFIX = "compliance_install_job:";
 const COMPLIANCE_INSTALL_CANCEL_PREFIX = "compliance_install_cancel:";
 const COMPLIANCE_INSTALL_JOB_TTL = 3600;
@@ -2451,7 +2468,10 @@ router.post("/remediate/:hostId", async (req, res) => {
 			return res.status(400).json({ error: "Host is not connected" });
 		}
 
-		const success = agentWs.pushRemediateRule(host.api_id, rule_id);
+		const success = agentWs.pushRemediateRule(
+			host.api_id,
+			await resolveRuleRef(rule_id),
+		);
 
 		if (success) {
 			logger.info(
@@ -2563,7 +2583,10 @@ router.post("/ai-remediate/:hostId", authenticateToken, async (req, res) => {
 		const applied = [];
 		if (apply) {
 			for (const p of toApply) {
-				const ok = agentWs.pushRemediateRule(host.api_id, p.rule_id);
+				const ok = agentWs.pushRemediateRule(
+					host.api_id,
+					await resolveRuleRef(p.rule_id),
+				);
 				applied.push({ rule_id: p.rule_id, triggered: ok });
 				// Space them out; the agent runs oscap per rule sequentially.
 				await new Promise((r) => setTimeout(r, 500));
