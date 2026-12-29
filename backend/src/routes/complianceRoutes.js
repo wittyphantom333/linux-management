@@ -324,15 +324,21 @@ router.post("/scans", scanSubmitLimiter, async (req, res) => {
 						: null;
 			}
 
-			// Delete any "running" placeholder scans for this host
-			// We delete all running scans for this host regardless of profile, because:
-			// 1. Bulk trigger creates running scans with first profile of each type
-			// 2. Actual scan results may use a different profile name/id
-			// 3. When real results arrive, the "running" placeholder is no longer needed
+			// Delete the "running" placeholder scan(s) for THIS profile TYPE only.
+			// A profile_type=all trigger creates one running row per type
+			// (openscap + docker-bench); deleting ALL running rows here made a
+			// docker-bench result wipe the still-running OpenSCAP placeholder
+			// (it then vanished from the Running view / got marked failed).
+			// Scope by type so the concurrent scan of the other type survives.
+			const sameTypeProfiles = await prisma.compliance_profiles.findMany({
+				where: { type: profileType },
+				select: { id: true },
+			});
 			await prisma.compliance_scans.deleteMany({
 				where: {
 					host_id: host.id,
 					status: "running",
+					profile_id: { in: sameTypeProfiles.map((p) => p.id) },
 				},
 			});
 
